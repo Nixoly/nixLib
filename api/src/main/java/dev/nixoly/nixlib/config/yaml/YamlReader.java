@@ -1,11 +1,17 @@
 package dev.nixoly.nixlib.config.yaml;
 
+import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.SequenceNode;
+import org.yaml.snakeyaml.nodes.Tag;
+import org.yaml.snakeyaml.representer.Representer;
+import org.yaml.snakeyaml.resolver.Resolver;
 
 import java.io.Reader;
 import java.io.StringReader;
@@ -13,25 +19,22 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 public final class YamlReader {
 
     private YamlReader() {}
 
-    private static Yaml strictYaml() {
+    private static Yaml yaml(boolean mergeDuplicates) {
         LoaderOptions options = new LoaderOptions();
         options.setMaxAliasesForCollections(64);
         options.setCodePointLimit(Integer.MAX_VALUE);
-        options.setAllowDuplicateKeys(false);
-        return new Yaml(new SafeConstructor(options));
-    }
-
-    private static Yaml lenientYaml() {
-        LoaderOptions options = new LoaderOptions();
-        options.setMaxAliasesForCollections(64);
-        options.setCodePointLimit(Integer.MAX_VALUE);
-        options.setAllowDuplicateKeys(true);
-        return new Yaml(new MergingSafeConstructor(options));
+        options.setAllowDuplicateKeys(mergeDuplicates);
+        SafeConstructor constructor = mergeDuplicates
+                ? new MergingConstructor(options)
+                : new ConfigConstructor(options);
+        DumperOptions dumper = new DumperOptions();
+        return new Yaml(constructor, new Representer(dumper), dumper, options, new ConfigResolver());
     }
 
     public static Map<String, Object> read(String yamlString) {
@@ -42,7 +45,7 @@ public final class YamlReader {
     }
 
     public static Map<String, Object> read(Reader reader) {
-        return readWith(reader, strictYaml());
+        return readWith(reader, yaml(false));
     }
 
     public static Map<String, Object> readMergingDuplicates(String yamlString) {
@@ -53,7 +56,7 @@ public final class YamlReader {
     }
 
     public static Map<String, Object> readMergingDuplicates(Reader reader) {
-        return readWith(reader, lenientYaml());
+        return readWith(reader, yaml(true));
     }
 
     private static Map<String, Object> readWith(Reader reader, Yaml yaml) {
@@ -71,31 +74,63 @@ public final class YamlReader {
         return out;
     }
 
-    private static final class MergingSafeConstructor extends SafeConstructor {
+    private static final class ConfigResolver extends Resolver {
 
-        MergingSafeConstructor(LoaderOptions options) {
+        private static final Pattern DECIMAL_OR_HEX_INT =
+                Pattern.compile("^(?:[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+)$");
+        private static final Pattern PLAIN_FLOAT = Pattern.compile(
+                "^(?:[-+]?(?:[0-9][0-9_]*)?\\.[0-9][0-9_]*(?:[eE][-+]?[0-9]+)?"
+                        + "|[-+]?[0-9][0-9_]*(?:\\.[0-9_]*)?[eE][-+]?[0-9]+"
+                        + "|[-+]?\\.(?:inf|Inf|INF)|\\.(?:nan|NaN|NAN))$");
+
+        @Override
+        protected void addImplicitResolvers() {
+            addImplicitResolver(Tag.BOOL, BOOL, "yYnNtTfFoO");
+            addImplicitResolver(Tag.INT, DECIMAL_OR_HEX_INT, "-+0123456789");
+            addImplicitResolver(Tag.FLOAT, PLAIN_FLOAT, "-+0123456789.");
+            addImplicitResolver(Tag.MERGE, MERGE, "<");
+            addImplicitResolver(Tag.NULL, NULL, "~nN\0");
+            addImplicitResolver(Tag.NULL, EMPTY, null);
+        }
+    }
+
+    private static class ConfigConstructor extends SafeConstructor {
+
+        ConfigConstructor(LoaderOptions options) {
             super(options);
         }
 
         @Override
-        protected void flattenMapping(MappingNode node) {
-            super.flattenMapping(node);
+        protected void constructMapping2ndStep(MappingNode node, Map<Object, Object> mapping) {
+            stringKeys(node);
+            super.constructMapping2ndStep(node, mapping);
         }
 
-        @Override
-        protected void constructMapping2ndStep(MappingNode node, Map<Object, Object> mapping) {
-            for (NodeTuple tuple : node.getValue()) {
-                Node keyNode = tuple.getKeyNode();
-                Node valueNode = tuple.getValueNode();
-                Object key = constructObject(keyNode);
-                Object value = constructObject(valueNode);
-                if (mapping.containsKey(key)) {
-                    Object existing = mapping.get(key);
-                    mapping.put(key, mergeValues(existing, value));
-                } else {
-                    mapping.put(key, value);
+        static void stringKeys(Node node) {
+            if (node instanceof SequenceNode sequence) {
+                for (Node item : sequence.getValue()) {
+                    stringKeys(item);
+                }
+                return;
+            }
+            if (!(node instanceof MappingNode mapping)) {
+                return;
+            }
+            for (NodeTuple tuple : mapping.getValue()) {
+                Node key = tuple.getKeyNode();
+                if (Tag.MERGE.equals(key.getTag())) {
+                    stringKeys(tuple.getValueNode());
+                } else if (key instanceof ScalarNode) {
+                    key.setTag(Tag.STR);
                 }
             }
+        }
+    }
+
+    private static final class MergingConstructor extends ConfigConstructor {
+
+        MergingConstructor(LoaderOptions options) {
+            super(options);
         }
 
         @Override
@@ -105,8 +140,51 @@ public final class YamlReader {
             return mapping;
         }
 
+        @Override
+        protected void constructMapping2ndStep(MappingNode node, Map<Object, Object> mapping) {
+            stringKeys(node);
+            Map<Object, Object> inherited = new LinkedHashMap<>();
+            Map<Object, Object> own = new LinkedHashMap<>();
+            for (NodeTuple tuple : node.getValue()) {
+                Node keyNode = tuple.getKeyNode();
+                Object value = constructObject(tuple.getValueNode());
+                if (Tag.MERGE.equals(keyNode.getTag())) {
+                    inherit(inherited, value);
+                    continue;
+                }
+                Object key = constructObject(keyNode);
+                own.put(key, own.containsKey(key) ? mergeValues(own.get(key), value) : value);
+            }
+            mapping.putAll(inherited);
+            mapping.putAll(own);
+        }
+
+        private static void inherit(Map<Object, Object> inherited, Object source) {
+            if (source instanceof Map<?, ?> map) {
+                for (Map.Entry<?, ?> entry : map.entrySet()) {
+                    inherited.putIfAbsent(entry.getKey(), entry.getValue());
+                }
+            } else if (source instanceof List<?> list) {
+                for (Object item : list) {
+                    inherit(inherited, item);
+                }
+            }
+        }
+
         @SuppressWarnings("unchecked")
         private static Object mergeValues(Object existing, Object incoming) {
+            if (existing == null) return incoming;
+            if (incoming == null) return existing;
+            if (existing instanceof Map<?, ?> left && incoming instanceof Map<?, ?> right) {
+                Map<Object, Object> merged = new LinkedHashMap<>((Map<Object, Object>) left);
+                for (Map.Entry<?, ?> entry : right.entrySet()) {
+                    Object key = entry.getKey();
+                    merged.put(key, merged.containsKey(key)
+                            ? mergeValues(merged.get(key), entry.getValue())
+                            : entry.getValue());
+                }
+                return merged;
+            }
             List<Object> merged = new ArrayList<>();
             if (existing instanceof List<?> list) {
                 merged.addAll((List<Object>) list);

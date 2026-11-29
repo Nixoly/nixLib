@@ -9,7 +9,8 @@ import java.util.regex.Pattern;
 
 final class CommentScanner {
 
-    private static final Pattern KEY_LINE = Pattern.compile("^(?<indent>[ \\t]*)(?<key>(?:\"[^\"]*\"|'[^']*'|[^#\\s:][^:]*?))\\s*:(?=\\s|$).*");
+    private static final Pattern KEY_LINE = Pattern.compile("^(?<indent>[ \\t]*)(?<key>(?:\"[^\"]*\"|'[^']*'|[^#\\s:][^:]*?))\\s*:(?=\\s|$)(?<rest>.*)");
+    private static final Pattern BLOCK_SCALAR = Pattern.compile("^\\s*[|>][0-9+-]*\\s*(?:#.*)?$");
 
     private CommentScanner() {}
 
@@ -21,12 +22,20 @@ final class CommentScanner {
         List<String> buffer = new ArrayList<>();
         List<Frame> stack = new ArrayList<>();
 
+        int blockIndent = -1;
         for (String raw : templateText.split("\\r?\\n", -1)) {
             String line = stripBom(raw);
             String trimmed = line.trim();
 
             if (trimmed.isEmpty()) {
                 continue;
+            }
+
+            if (blockIndent >= 0) {
+                if (leadingWidth(line) > blockIndent) {
+                    continue;
+                }
+                blockIndent = -1;
             }
 
             if (trimmed.startsWith("#")) {
@@ -36,6 +45,9 @@ final class CommentScanner {
 
             if (trimmed.startsWith("- ") || trimmed.equals("-")) {
                 buffer.clear();
+                if (BLOCK_SCALAR.matcher(trimmed.substring(1)).matches()) {
+                    blockIndent = leadingWidth(line);
+                }
                 continue;
             }
 
@@ -47,6 +59,9 @@ final class CommentScanner {
 
             int indent = expandIndent(m.group("indent"));
             String key = unquote(m.group("key").trim());
+            if (BLOCK_SCALAR.matcher(m.group("rest")).matches()) {
+                blockIndent = indent;
+            }
 
             while (!stack.isEmpty() && stack.get(stack.size() - 1).indent >= indent) {
                 stack.remove(stack.size() - 1);
@@ -76,6 +91,14 @@ final class CommentScanner {
             body = body.substring(1);
         }
         return body;
+    }
+
+    private static int leadingWidth(String line) {
+        int end = 0;
+        while (end < line.length() && (line.charAt(end) == ' ' || line.charAt(end) == '\t')) {
+            end++;
+        }
+        return expandIndent(line.substring(0, end));
     }
 
     private static int expandIndent(String indent) {

@@ -5,8 +5,10 @@ import dev.nixoly.nixlib.config.migration.MigrationRegistry;
 import dev.nixoly.nixlib.config.validation.ValidationException;
 import dev.nixoly.nixlib.config.validation.Validators;
 import dev.nixoly.nixlib.config.yaml.Nodes;
+import dev.nixoly.nixlib.config.yaml.YamlFiles;
 import dev.nixoly.nixlib.config.yaml.YamlReader;
 import dev.nixoly.nixlib.config.yaml.YamlWriter;
+import org.yaml.snakeyaml.error.YAMLException;
 
 import java.io.IOException;
 import java.io.Reader;
@@ -49,29 +51,39 @@ public abstract class Config {
 
     public final void load(Path file) {
         this.file = file;
+        String text;
         try {
             if (!Files.exists(file)) {
-                if (file.getParent() != null) Files.createDirectories(file.getParent());
                 save();
                 warnings.clear();
                 onLoad();
                 return;
             }
-            String text = Files.readString(file, StandardCharsets.UTF_8);
-            loadFromString(text);
-            save();
+            text = Files.readString(file, StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new ConfigException("failed to load " + file, e);
+        }
+        applyData(parse(file.toString(), new StringReader(text)));
+        String dumped = dump();
+        if (!YamlFiles.sameContent(dumped, text)) {
+            write(dumped);
         }
     }
 
     public final void loadFromString(String text) {
-        Map<String, Object> data = YamlReader.read(new StringReader(text));
-        applyData(data);
+        applyData(parse("yaml string", new StringReader(text)));
     }
 
     public final void loadFromReader(Reader reader) {
-        applyData(YamlReader.read(reader));
+        applyData(parse("yaml reader", reader));
+    }
+
+    private static Map<String, Object> parse(String source, Reader reader) {
+        try {
+            return YamlReader.read(reader);
+        } catch (YAMLException | IllegalStateException e) {
+            throw new ConfigException("invalid yaml in " + source + ": " + e.getMessage(), e);
+        }
     }
 
     private void applyData(Map<String, Object> data) {
@@ -97,7 +109,7 @@ public abstract class Config {
 
     private void applyField(ConfigField field, Object raw) {
         Class<?> type = field.field.getType();
-        var coerced = TypeCoercion.coerce(raw, type);
+        var coerced = TypeCoercion.coerce(raw, field.field.getGenericType());
         if (coerced.isEmpty()) {
             warnings.add("type mismatch at " + field.path + ": expected " + type.getSimpleName()
                     + " but got " + raw.getClass().getSimpleName() + " (using default)");
@@ -124,9 +136,12 @@ public abstract class Config {
 
     public final void save() {
         if (file == null) throw new ConfigException("no file bound; call load(path) first");
+        write(dump());
+    }
+
+    private void write(String text) {
         try {
-            if (file.getParent() != null) Files.createDirectories(file.getParent());
-            Files.writeString(file, dump(), StandardCharsets.UTF_8);
+            YamlFiles.writeAtomically(file, text);
         } catch (IOException e) {
             throw new ConfigException("failed to save " + file, e);
         }

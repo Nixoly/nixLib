@@ -54,6 +54,9 @@ public final class Nodes {
             if (!(next instanceof Map<?, ?>)) return false;
             cursor = (Map<String, Object>) next;
         }
-        return cursor.remove(parts[parts.length - 1]) != null;
+        String last = parts[parts.length - 1];
+        if (!cursor.containsKey(last)) return false;
+        cursor.remove(last);
+        return true;
     }
 }

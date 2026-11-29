@@ -1,9 +1,11 @@
 package dev.nixoly.nixlib.config.template;
 
 import dev.nixoly.nixlib.config.ConfigException;
+import dev.nixoly.nixlib.config.yaml.YamlFiles;
 import dev.nixoly.nixlib.config.yaml.YamlReader;
 import dev.nixoly.nixlib.config.yaml.YamlWriter;
 import dev.nixoly.nixlib.version.SemanticVersion;
+import org.yaml.snakeyaml.error.YAMLException;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -11,7 +13,6 @@ import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -29,12 +30,10 @@ public final class TemplateSync {
         }
 
         boolean mergeDuplicates = opts.shouldMergeDuplicateKeys();
-        Map<String, Object> template = mergeDuplicates
-                ? YamlReader.readMergingDuplicates(templateYaml)
-                : YamlReader.read(templateYaml);
+        Map<String, Object> template = parse("template", templateYaml, mergeDuplicates);
         Map<String, Object> user = (userYaml == null || userYaml.isBlank())
                 ? new LinkedHashMap<>()
-                : (mergeDuplicates ? YamlReader.readMergingDuplicates(userYaml) : YamlReader.read(userYaml));
+                : parse("user config", userYaml, mergeDuplicates);
 
         SemanticVersion templateVersion = readVersion(template, opts.versionKey());
         SemanticVersion userVersion = readVersion(user, opts.versionKey());
@@ -48,8 +47,16 @@ public final class TemplateSync {
         Map<String, List<String>> comments = CommentScanner.extract(templateYaml);
         String mergedYaml = YamlWriter.write(merged, comments);
 
-        boolean changed = userYaml == null || !mergedYaml.equals(userYaml);
+        boolean changed = userYaml == null || !YamlFiles.sameContent(mergedYaml, userYaml);
         return new SyncResult(mergedYaml, merged, changed, templateVersion, userVersion);
+    }
+
+    private static Map<String, Object> parse(String source, String yaml, boolean mergeDuplicates) {
+        try {
+            return mergeDuplicates ? YamlReader.readMergingDuplicates(yaml) : YamlReader.read(yaml);
+        } catch (YAMLException | IllegalStateException e) {
+            throw new ConfigException("invalid yaml in " + source + ": " + e.getMessage(), e);
+        }
     }
 
     public static SyncResult synchronizeFile(InputStream templateStream, Path userFile, SyncOptions options) {
@@ -66,15 +73,16 @@ public final class TemplateSync {
             throw new ConfigException("failed to read user file " + userFile, e);
         }
 
-        SyncResult result = synchronize(templateText, userText, options);
+        SyncResult result;
+        try {
+            result = synchronize(templateText, userText, options);
+        } catch (ConfigException e) {
+            throw new ConfigException(userFile + ": " + e.getMessage(), e);
+        }
 
         if (userFile != null && (userText == null || result.changed())) {
             try {
-                if (userFile.getParent() != null) {
-                    Files.createDirectories(userFile.getParent());
-                }
-                Files.writeString(userFile, result.mergedYaml(), StandardCharsets.UTF_8,
-                        StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+                YamlFiles.writeAtomically(userFile, result.mergedYaml());
             } catch (IOException e) {
                 throw new ConfigException("failed to write merged config to " + userFile, e);
             }
@@ -155,6 +163,11 @@ public final class TemplateSync {
             }
 
             Object userValue = user.get(key);
+
+            if (templateValue == null) {
+                out.put(key, userValue);
+                continue;
+            }
 
             if (templateValue instanceof Map<?, ?> templateMap) {
                 if (userValue instanceof Map<?, ?> userMap) {

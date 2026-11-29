@@ -546,4 +546,73 @@ class TemplateSyncTest {
         assertThat(commands).containsEntry("7:7", "kick %player%");
         assertThat(warnings).isEmpty();
     }
+
+    @Test
+    void keepsUserValueWhenTemplateLeavesKeyEmpty() {
+        String template = """
+                webhook:
+                config-version: "1.0.0"
+                """;
+        String userYaml = """
+                webhook:
+                  url: https://example.org/hook
+                config-version: "1.0.0"
+                """;
+        List<String> warnings = new ArrayList<>();
+        SyncResult result = TemplateSync.synchronize(template, userYaml, SyncOptions.create().onWarning(warnings::add));
+
+        assertThat(result.mergedData().get("webhook")).isEqualTo(Map.of("url", "https://example.org/hook"));
+        assertThat(warnings).isEmpty();
+    }
+
+    @Test
+    void windowsLineEndingsDoNotCountAsAChange() {
+        String template = """
+                name: server
+                config-version: "1.0.0"
+                """;
+        String merged = TemplateSync.synchronize(template, template, null).mergedYaml();
+
+        SyncResult again = TemplateSync.synchronize(template, merged.replace("\n", "\r\n"), null);
+
+        assertThat(again.changed()).isFalse();
+    }
+
+    @Test
+    void blockScalarLinesAreNotTreatedAsComments() {
+        String template = """
+                motd: |
+                  Welcome: friend
+                  # not a comment
+                # Real comment
+                limit: 3
+                config-version: "1.0.0"
+                """;
+        String yaml = TemplateSync.synchronize(template, null, null).mergedYaml();
+
+        assertThat(yaml).contains("# Real comment\nlimit: 3");
+        assertThat(yaml).doesNotContain("# not a comment\n");
+    }
+
+    @Test
+    void brokenUserFileIsReportedAndLeftUntouched(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        java.nio.file.Path file = dir.resolve("config.yml");
+        String broken = "name: [unclosed\n";
+        java.nio.file.Files.writeString(file, broken);
+        String template = """
+                name: server
+                config-version: "1.0.0"
+                """;
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> TemplateSync.synchronizeFile(
+                        new java.io.ByteArrayInputStream(template.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                        file, null))
+                .isInstanceOf(dev.nixoly.nixlib.config.ConfigException.class)
+                .hasMessageContaining("config.yml");
+        assertThat(java.nio.file.Files.readString(file)).isEqualTo(broken);
+        try (var files = java.nio.file.Files.list(dir)) {
+            assertThat(files).containsExactly(file);
+        }
+    }
 }
