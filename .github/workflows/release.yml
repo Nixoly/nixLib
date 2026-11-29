@@ -9,7 +9,7 @@ on:
       tag:
         description: Semver tag to build and publish
         required: true
-        default: "1.1.2"
+        default: "1.2.0"
 
 permissions:
   contents: write
@@ -41,8 +41,14 @@ jobs:
             core/build/libs/core-*.jar
             folia/build/libs/folia-*.jar
           body: |
-            - Fix menus and anvil menus failing to open on Paper 1.21 and newer
-            - Works on older servers as before
+            Config files keep the values you wrote, and menu actions can no longer be abused to create money or skip payments.
+
+            - Values like 1:30, 010 and 2024-01-01 stay text instead of turning into numbers or dates
+            - Numeric keys such as slot numbers are found again, repeated sections merge instead of becoming lists
+            - Lists of items are written back correctly and config files are saved safely
+            - Negative or invalid money and exp amounts are refused, and a failed payment stops the rewards after it
+            - Entity timers stop when the player leaves, and old cache entries are cleaned up
+            - Stored items only load Bukkit data, and placeholder lookups work on a Turkish system locale
 
       - name: Publish to GitHub Packages
         continue-on-error: true
