@@ -32,6 +32,44 @@ class SerializerTests {
     }
 
     @Test
+    void bukkitDataPassesTheDeserializationFilter() throws Exception {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (org.bukkit.util.io.BukkitObjectOutputStream out = new org.bukkit.util.io.BukkitObjectOutputStream(bytes)) {
+            out.writeObject(java.util.List.of(org.bukkit.Color.fromRGB(10, 20, 30), new Location(world, 1, 2, 3)));
+        }
+        try (org.bukkit.util.io.BukkitObjectInputStream in = new org.bukkit.util.io.BukkitObjectInputStream(
+                new java.io.ByteArrayInputStream(bytes.toByteArray()))) {
+            in.setObjectInputFilter(ItemStackSerializer.FILTER);
+
+            assertThat(in.readObject()).isEqualTo(java.util.List.of(
+                    org.bukkit.Color.fromRGB(10, 20, 30), new Location(world, 1, 2, 3)));
+        }
+    }
+
+    @Test
+    void refusesToDeserializeClassesOutsideBukkitData() throws Exception {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(bytes)) {
+            out.writeObject(java.net.URI.create("http://example.org"));
+        }
+        String payload = java.util.Base64.getEncoder().encodeToString(bytes.toByteArray());
+
+        assertThat(ItemStackSerializer.fromBase64(payload)).isEmpty();
+    }
+
+    @Test
+    void rejectsArraysWithABogusLength() throws Exception {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(bytes)) {
+            out.writeInt(-5);
+        }
+        String negative = java.util.Base64.getEncoder().encodeToString(bytes.toByteArray());
+
+        assertThat(ItemStackSerializer.fromBase64Array(negative)).isEmpty();
+        assertThat(ItemStackSerializer.fromBase64("not base64 at all!")).isEmpty();
+    }
+
+    @Test
     void locationRoundTrip() {
         Location loc = new Location(world, 1.5, 64.0, -7.25, 90f, -45f);
         String encoded = LocationSerializer.toString(loc);

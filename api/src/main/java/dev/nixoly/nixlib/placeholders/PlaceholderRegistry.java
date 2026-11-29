@@ -2,8 +2,9 @@ package dev.nixoly.nixlib.placeholders;
 
 import org.bukkit.OfflinePlayer;
 
-import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -11,23 +12,23 @@ public final class PlaceholderRegistry {
 
     private static final Pattern TOKEN = Pattern.compile("%([a-zA-Z0-9_\\-]+)(?::([^%]+))?%");
 
-    private final Map<String, Placeholder> handlers = new LinkedHashMap<>();
+    private final Map<String, Placeholder> handlers = new ConcurrentHashMap<>();
 
     public PlaceholderRegistry register(String key, Placeholder handler) {
         if (key == null || key.isBlank()) {
             throw new IllegalArgumentException("placeholder key cannot be blank");
         }
-        handlers.put(key.toLowerCase(), handler);
+        handlers.put(key.toLowerCase(Locale.ROOT), handler);
         return this;
     }
 
     public PlaceholderRegistry unregister(String key) {
-        handlers.remove(key.toLowerCase());
+        handlers.remove(key.toLowerCase(Locale.ROOT));
         return this;
     }
 
     public boolean has(String key) {
-        return handlers.containsKey(key.toLowerCase());
+        return handlers.containsKey(key.toLowerCase(Locale.ROOT));
     }
 
     public String apply(OfflinePlayer player, String input) {
@@ -37,7 +38,7 @@ public final class PlaceholderRegistry {
         int cursor = 0;
         while (m.find()) {
             out.append(input, cursor, m.start());
-            Placeholder handler = handlers.get(m.group(1).toLowerCase());
+            Placeholder handler = handlers.get(m.group(1).toLowerCase(Locale.ROOT));
             if (handler == null) {
                 out.append(m.group());
             } else {

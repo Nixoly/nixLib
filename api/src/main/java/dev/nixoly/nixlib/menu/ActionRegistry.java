@@ -23,33 +23,34 @@ public final class ActionRegistry {
 
     public void runAll(@NotNull List<String> lines, @NotNull ActionContext context) {
         for (String line : lines) {
+            if (context.halted()) {
+                return;
+            }
             run(line, context);
         }
     }
 
     public void run(@NotNull String line, @NotNull ActionContext context) {
-        String resolved = context.apply(line);
-        if (resolved == null) {
+        String trimmed = line.trim();
+        if (trimmed.isEmpty() || trimmed.charAt(0) != '[') {
             return;
         }
-        resolved = resolved.trim();
-        if (resolved.isEmpty() || resolved.charAt(0) != '[') {
-            return;
-        }
-        int end = resolved.indexOf(']');
+        int end = trimmed.indexOf(']');
         if (end < 1) {
             return;
         }
-        String token = normalize(resolved.substring(1, end));
-        String argument = end + 1 < resolved.length() ? resolved.substring(end + 1).trim() : "";
+        String token = normalize(trimmed.substring(1, end));
         MenuAction action = actions.get(token);
         if (action == null) {
             Warnings.once("action:" + token, "Unknown menu action [" + token + "] in configuration.");
             return;
         }
+        String raw = end + 1 < trimmed.length() ? trimmed.substring(end + 1) : "";
+        String argument = context.apply(raw).trim();
         try {
             action.run(context, argument);
-        } catch (Throwable t) {
+        } catch (RuntimeException | LinkageError t) {
+            context.halt();
             Warnings.once("action-error:" + token,
                     "Menu action [" + token + "] failed: " + t.getMessage());
         }

@@ -23,6 +23,7 @@ import java.util.function.Function;
 public final class AnvilGui {
 
     private static final int RESULT_SLOT = 2;
+    private static final long CONFIRM_COOLDOWN_NANOS = 250_000_000L;
 
     private static final Map<UUID, AnvilGui> ACTIVE = new ConcurrentHashMap<>();
 
@@ -45,6 +46,7 @@ public final class AnvilGui {
     private AnvilInventory inventory;
     private String currentText = "";
     private boolean confirmed;
+    private long lastConfirmAt;
 
     public AnvilGui title(String title) {
         this.title = title;
@@ -121,6 +123,11 @@ public final class AnvilGui {
         if (event.getRawSlot() != RESULT_SLOT) {
             return;
         }
+        long now = System.nanoTime();
+        if (lastConfirmAt != 0L && now - lastConfirmAt < CONFIRM_COOLDOWN_NANOS) {
+            return;
+        }
+        lastConfirmAt = now;
         confirmed = true;
         if (confirmHandler != null) {
             confirmHandler.accept((Player) event.getWhoClicked(), currentText);

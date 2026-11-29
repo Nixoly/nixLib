@@ -3,6 +3,7 @@ package dev.nixoly.nixlib.scheduler;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
 
@@ -27,6 +28,8 @@ public final class BukkitScheduler implements Scheduler {
             return false;
         }
     };
+
+    private static final int PRUNE_THRESHOLD = 128;
 
     private final Plugin plugin;
     private final Set<BukkitWrapper> tracked = ConcurrentHashMap.newKeySet();
@@ -139,7 +142,13 @@ public final class BukkitScheduler implements Scheduler {
             BukkitTimerHandle handle = new BukkitTimerHandle();
             BukkitTask bukkitTask = Bukkit.getScheduler().runTaskTimer(
                     plugin,
-                    () -> task.accept(handle),
+                    () -> {
+                        if (!attached(entity)) {
+                            handle.cancel();
+                            return;
+                        }
+                        task.accept(handle);
+                    },
                     Math.max(1, delayTicks),
                     Math.max(1, periodTicks)
             );
@@ -164,8 +173,16 @@ public final class BukkitScheduler implements Scheduler {
     }
 
     private BukkitWrapper track(BukkitWrapper wrapper) {
+        if (tracked.size() >= PRUNE_THRESHOLD) {
+            tracked.removeIf(BukkitWrapper::isCancelled);
+        }
         tracked.add(wrapper);
         return wrapper;
+    }
+
+    private static boolean attached(Entity entity) {
+        if (entity == null) return true;
+        return entity instanceof Player player ? player.isOnline() : entity.isValid();
     }
 
     private boolean isDisabled() {

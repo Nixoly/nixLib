@@ -15,6 +15,10 @@ public final class NixCommand extends Command {
     public NixCommand(@NotNull CommandSpec spec) {
         super(spec.label(), spec.description(), "/" + spec.label(), spec.aliases());
         this.spec = spec;
+        String permission = spec.permission();
+        if (permission != null && !permission.isBlank()) {
+            setPermission(permission);
+        }
     }
 
     public @NotNull CommandSpec spec() {

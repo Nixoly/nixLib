@@ -19,6 +19,8 @@ import java.util.Locale;
 
 final class DefaultActions {
 
+    private static final int MAX_EXP = 1_000_000;
+
     private DefaultActions() {
     }
 
@@ -30,7 +32,7 @@ final class DefaultActions {
         registry.register("commandevent", (ctx, arg) -> ctx.player().performCommand(stripSlash(arg)));
         registry.register("console", (ctx, arg) ->
                 Bukkit.dispatchCommand(Bukkit.getConsoleSender(), stripSlash(arg)));
-        registry.register("chat", (ctx, arg) -> ctx.player().chat(arg));
+        registry.register("chat", (ctx, arg) -> ctx.player().chat(singleLine(arg)));
 
         registry.register("message", (ctx, arg) -> ctx.player().sendMessage(ColorUtils.translate(arg)));
         registry.register("minimessage", (ctx, arg) -> ctx.player().sendMessage(ColorUtils.translate(arg)));
@@ -83,8 +85,18 @@ final class DefaultActions {
 
         registry.register("connect", (ctx, arg) -> Integrations.connect(plugin, ctx.player(), arg));
 
-        registry.register("givemoney", (ctx, arg) -> Integrations.money(ctx.player(), amount(arg), true));
-        registry.register("takemoney", (ctx, arg) -> Integrations.money(ctx.player(), amount(arg), false));
+        registry.register("givemoney", (ctx, arg) -> {
+            double amount = positiveAmount(arg, "givemoney");
+            if (amount <= 0 || !Integrations.money(ctx.player(), amount, true)) {
+                ctx.halt();
+            }
+        });
+        registry.register("takemoney", (ctx, arg) -> {
+            double amount = positiveAmount(arg, "takemoney");
+            if (amount <= 0 || !Integrations.money(ctx.player(), amount, false)) {
+                ctx.halt();
+            }
+        });
         registry.register("givepermission", (ctx, arg) -> Integrations.permission(ctx.player(), arg.trim(), true));
         registry.register("takepermission", (ctx, arg) -> Integrations.permission(ctx.player(), arg.trim(), false));
 
@@ -95,8 +107,24 @@ final class DefaultActions {
     }
 
     private static String stripSlash(String command) {
-        String trimmed = command.trim();
+        String trimmed = singleLine(command).trim();
         return trimmed.startsWith("/") ? trimmed.substring(1) : trimmed;
+    }
+
+    static String singleLine(String text) {
+        StringBuilder out = null;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c < 0x20 || c == 0x7f) {
+                if (out == null) {
+                    out = new StringBuilder(text.length()).append(text, 0, i);
+                }
+                out.append(' ');
+            } else if (out != null) {
+                out.append(c);
+            }
+        }
+        return out == null ? text : out.toString();
     }
 
     private static Component json(String value) {
@@ -123,10 +151,12 @@ final class DefaultActions {
         if (levels) {
             value = value.substring(0, value.length() - 1).trim();
         }
-        int amount = (int) parseDouble(value, 0);
-        if (amount == 0) {
+        double parsed = parseDouble(value, 0);
+        if (!(parsed >= 1) || parsed > MAX_EXP) {
+            Warnings.once("exp-amount","Ignoring exp action with invalid amount '" + value + "'.");
             return;
         }
+        int amount = (int) parsed;
         int signed = give ? amount : -amount;
         if (levels) {
             player.giveExpLevels(signed);
@@ -171,7 +201,11 @@ final class DefaultActions {
 
     private static void adjustMeta(PersistentDataContainer pdc, NamespacedKey key, String type,
                                    String value, boolean subtract) {
-        double delta = parseDouble(value, 0) * (subtract ? -1 : 1);
+        double parsed = parseDouble(value, 0);
+        if (!Double.isFinite(parsed)) {
+            return;
+        }
+        double delta = parsed * (subtract ? -1 : 1);
         switch (type) {
             case "long" -> {
                 long current = pdc.has(key, PersistentDataType.LONG) ? pdc.get(key, PersistentDataType.LONG) : 0L;
@@ -193,8 +227,14 @@ final class DefaultActions {
         return key.isEmpty() ? "meta" : key;
     }
 
-    private static double amount(String arg) {
-        return parseDouble(arg, 0);
+    static double positiveAmount(String arg, String action) {
+        double amount = parseDouble(arg, 0);
+        if (!Double.isFinite(amount) || amount <= 0) {
+            Warnings.once(action + "-amount",
+                    "Menu action [" + action + "] needs a positive amount, got '" + arg + "'; stopping the action list.");
+            return 0;
+        }
+        return amount;
     }
 
     private static float parseFloat(String value, float fallback) {

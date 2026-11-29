@@ -159,4 +159,29 @@ class BukkitSchedulerTest {
         handle.cancel();
         assertThat(scheduler.trackedCount()).isZero();
     }
+
+    @Test
+    void entityTimerStopsOnceThePlayerLeaves() {
+        var player = server.addPlayer();
+        AtomicInteger ticks = new AtomicInteger();
+        ScheduledTask handle = scheduler.runForTimer(player, task -> ticks.incrementAndGet(), 1, 1);
+
+        server.getScheduler().performOneTick();
+        player.disconnect();
+        server.getScheduler().performTicks(5);
+
+        assertThat(ticks).hasValue(1);
+        assertThat(handle.isCancelled()).isTrue();
+        assertThat(scheduler.trackedCount()).isZero();
+    }
+
+    @Test
+    void cancelledTimersDoNotPileUpInTracking() {
+        for (int i = 0; i < 300; i++) {
+            scheduler.runGlobalTimer(() -> {}, 1, 1);
+            server.getScheduler().cancelTasks(plugin);
+        }
+
+        assertThat(scheduler.trackedCount()).isLessThan(150);
+    }
 }

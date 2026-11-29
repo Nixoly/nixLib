@@ -58,4 +58,19 @@ class CachedBlockRayTraceTest {
 
         assertThat(entry.matchesView(eye(0, 64, 0, 0.5f, 0))).isTrue();
     }
+
+    @Test
+    void pruneDropsEntriesNobodyRefreshedForAMinute() {
+        long now = System.nanoTime();
+        java.util.UUID abandoned = java.util.UUID.randomUUID();
+        java.util.UUID active = java.util.UUID.randomUUID();
+        CachedBlockRayTrace.put(abandoned, new CachedBlockRayTrace.CacheEntry(true, now - 120_000_000_000L, eye(0, 64, 0, 0, 0)));
+        CachedBlockRayTrace.put(active, new CachedBlockRayTrace.CacheEntry(true, now, eye(0, 64, 0, 0, 0)));
+        int before = CachedBlockRayTrace.size();
+
+        CachedBlockRayTrace.prune(now);
+
+        assertThat(CachedBlockRayTrace.size()).isEqualTo(before - 1);
+        CachedBlockRayTrace.clear(active);
+    }
 }

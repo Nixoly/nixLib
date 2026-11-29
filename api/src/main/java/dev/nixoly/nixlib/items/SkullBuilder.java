@@ -243,6 +243,6 @@ public final class SkullBuilder {
 
     private static String encodeUrl(String url) {
         String payload = "{\"textures\":{\"SKIN\":{\"url\":\"" + url + "\"}}}";
-        return Base64.getEncoder().encodeToString(payload.getBytes());
+        return Base64.getEncoder().encodeToString(payload.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 }

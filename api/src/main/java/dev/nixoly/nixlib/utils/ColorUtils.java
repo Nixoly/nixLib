@@ -7,6 +7,7 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -139,7 +140,7 @@ public final class ColorUtils {
         m.reset();
         StringBuilder sb = new StringBuilder(hexed.length());
         while (m.find()) {
-            String code = m.group(1).toLowerCase();
+            String code = m.group(1).toLowerCase(Locale.ROOT);
             String tag = switch (code) {
                 case "0" -> "<black>";
                 case "1" -> "<dark_blue>";

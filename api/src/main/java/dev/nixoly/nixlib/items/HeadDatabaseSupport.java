@@ -3,9 +3,12 @@ package dev.nixoly.nixlib.items;
 import org.bukkit.Bukkit;
 import org.bukkit.inventory.ItemStack;
 
+import java.lang.reflect.Method;
+
 public final class HeadDatabaseSupport {
 
     private static volatile Object api;
+    private static volatile Method getItemHead;
     private static volatile boolean resolved;
 
     private HeadDatabaseSupport() {
@@ -24,8 +27,8 @@ public final class HeadDatabaseSupport {
             if (database == null) {
                 return null;
             }
-            Object result = database.getClass().getMethod("getItemHead", String.class).invoke(database, id.trim());
-            return result instanceof ItemStack stack ? stack : null;
+            Object result = getItemHead.invoke(database, id.trim());
+            return result instanceof ItemStack stack ? stack.clone() : null;
         } catch (Throwable ignored) {
             return null;
         }
@@ -41,9 +44,11 @@ public final class HeadDatabaseSupport {
             }
             try {
                 Class<?> apiClass = Class.forName("me.arcaniax.hdb.api.HeadDatabaseAPI");
+                getItemHead = apiClass.getMethod("getItemHead", String.class);
                 api = apiClass.getConstructor().newInstance();
             } catch (Throwable ignored) {
                 api = null;
+                getItemHead = null;
             }
             resolved = true;
             return api;

@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 public final class FoliaScheduler implements Scheduler {
 
     private static final long MS_PER_TICK = 50L;
+    private static final int PRUNE_THRESHOLD = 128;
 
     private final Plugin plugin;
     private final GlobalRegionScheduler global;
@@ -112,7 +113,7 @@ public final class FoliaScheduler implements Scheduler {
     public ScheduledTask runForTimer(Entity entity, Consumer<ScheduledTask> task, long delayTicks, long periodTicks) {
         EntityScheduler es = entity.getScheduler();
         FoliaTask handle = new FoliaTask(null);
-        var raw = es.runAtFixedRate(plugin, t -> task.accept(handle), null,
+        var raw = es.runAtFixedRate(plugin, t -> task.accept(handle), handle::cancel,
                 Math.max(1, delayTicks), Math.max(1, periodTicks));
         if (raw == null) return cancelled();
         handle.bind(raw);
@@ -136,6 +137,9 @@ public final class FoliaScheduler implements Scheduler {
     }
 
     private FoliaTask track(FoliaTask task) {
+        if (tracked.size() >= PRUNE_THRESHOLD) {
+            tracked.removeIf(FoliaTask::isCancelled);
+        }
         tracked.add(task);
         return task;
     }
@@ -169,12 +173,13 @@ public final class FoliaScheduler implements Scheduler {
 
         @Override
         public boolean isCancelled() {
-            return cancelled;
+            var current = raw;
+            return cancelled || (current != null && current.isCancelled());
         }
 
         @Override
         public boolean isRunning() {
-            return raw != null && !cancelled;
+            return raw != null && !isCancelled();
         }
     }
 }

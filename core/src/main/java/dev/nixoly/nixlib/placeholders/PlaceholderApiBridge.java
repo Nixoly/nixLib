@@ -5,6 +5,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.plugin.Plugin;
 
+import java.util.Locale;
 import java.util.Objects;
 
 public final class PlaceholderApiBridge {
@@ -29,7 +30,7 @@ public final class PlaceholderApiBridge {
 
         Expansion(Plugin plugin, String identifier, PlaceholderRegistry registry) {
             this.plugin = Objects.requireNonNull(plugin);
-            this.identifier = identifier.toLowerCase();
+            this.identifier = identifier.toLowerCase(Locale.ROOT);
             this.registry = registry;
         }
 

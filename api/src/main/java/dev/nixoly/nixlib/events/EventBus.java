@@ -3,15 +3,15 @@ package dev.nixoly.nixlib.events;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 public final class EventBus {
 
-    private final Map<Class<?>, List<Listener<?>>> listeners = new HashMap<>();
+    private final Map<Class<?>, List<Listener<?>>> listeners = new ConcurrentHashMap<>();
 
     public <T> EventBus on(Class<T> type, Consumer<T> handler) {
         return on(type, 0, false, handler);

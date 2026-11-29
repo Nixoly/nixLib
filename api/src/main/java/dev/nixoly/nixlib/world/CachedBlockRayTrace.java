@@ -21,6 +21,8 @@ public final class CachedBlockRayTrace {
     private static final long REFRESH_COOLDOWN_NANOS = 250_000_000L;
     private static final float VIEW_ANGLE_EPSILON_DEG = 2.0f;
     private static final double EYE_SHIFT_EPSILON_SQ = 0.25;
+    private static final long ABANDONED_NANOS = 60_000_000_000L;
+    private static final int PRUNE_THRESHOLD = 512;
 
     private static final Map<UUID, CacheEntry> CACHE = new ConcurrentHashMap<>();
     private static final Map<UUID, AtomicBoolean> REFRESH_PENDING = new ConcurrentHashMap<>();
@@ -90,7 +92,24 @@ public final class CachedBlockRayTrace {
         Location eye = entity.getEyeLocation();
         World world = eye.getWorld();
         boolean blockInReach = world != null && rayTraceHitsSolid(world, eye, reach);
-        CACHE.put(uuid, new CacheEntry(blockInReach, System.nanoTime(), eye));
+        long now = System.nanoTime();
+        if (CACHE.size() >= PRUNE_THRESHOLD) {
+            prune(now);
+        }
+        CACHE.put(uuid, new CacheEntry(blockInReach, now, eye));
+    }
+
+    static void prune(long now) {
+        CACHE.values().removeIf(entry -> now - entry.updatedAt > ABANDONED_NANOS);
+        REFRESH_PENDING.entrySet().removeIf(e -> !e.getValue().get() && !CACHE.containsKey(e.getKey()));
+    }
+
+    static int size() {
+        return CACHE.size();
+    }
+
+    static void put(UUID uuid, CacheEntry entry) {
+        CACHE.put(uuid, entry);
     }
 
     private static boolean rayTraceHitsSolid(@NotNull World world, @NotNull Location eye, double reach) {

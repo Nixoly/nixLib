@@ -7,8 +7,8 @@ import java.util.Optional;
 
 public final class NumberUtils {
 
-    private static final DecimalFormatSymbols US_SYMBOLS = DecimalFormatSymbols.getInstance(Locale.US);
-    private static final DecimalFormat COMPACT_2DP = new DecimalFormat("#,##0.##", US_SYMBOLS);
+    private static final ThreadLocal<DecimalFormat> COMPACT_2DP = ThreadLocal.withInitial(
+            () -> new DecimalFormat("#,##0.##", DecimalFormatSymbols.getInstance(Locale.US)));
 
     private static final String[] SUFFIXES = {"", "K", "M", "B", "T", "Q"};
 
@@ -41,7 +41,7 @@ public final class NumberUtils {
     }
 
     public static String formatWithCommas(long value) {
-        return COMPACT_2DP.format(value);
+        return COMPACT_2DP.get().format(value);
     }
 
     public static String formatCompact(long value) {
@@ -52,10 +52,10 @@ public final class NumberUtils {
             v /= 1000d;
             idx++;
         }
-        return COMPACT_2DP.format(v) + SUFFIXES[idx];
+        return COMPACT_2DP.get().format(v) + SUFFIXES[idx];
     }
 
     public static String formatPercent(double ratio) {
-        return COMPACT_2DP.format(ratio * 100d) + "%";
+        return COMPACT_2DP.get().format(ratio * 100d) + "%";
     }
 }

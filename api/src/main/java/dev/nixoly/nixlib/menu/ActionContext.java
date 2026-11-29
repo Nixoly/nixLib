@@ -13,6 +13,7 @@ public final class ActionContext {
     private final Player player;
     private final ClickContext click;
     private final UnaryOperator<String> placeholders;
+    private boolean halted;
 
     public ActionContext(@NotNull Player player, @Nullable ClickContext click,
                          @Nullable UnaryOperator<String> placeholders) {
@@ -43,6 +44,14 @@ public final class ActionContext {
 
     public @Nullable Gui gui() {
         return click == null ? null : click.gui();
+    }
+
+    public void halt() {
+        halted = true;
+    }
+
+    public boolean halted() {
+        return halted;
     }
 
     public @NotNull String apply(@Nullable String text) {

@@ -67,9 +67,16 @@ final class Integrations {
             return false;
         }
         try {
-            method.invoke(economy, player, amount);
+            if (!deposit && Hooks.HAS != null && !Boolean.TRUE.equals(Hooks.HAS.invoke(economy, player, amount))) {
+                return false;
+            }
+            Object response = method.invoke(economy, player, amount);
+            if (response != null && Hooks.RESPONSE_SUCCESS != null
+                    && Hooks.RESPONSE_SUCCESS.getDeclaringClass().isInstance(response)) {
+                return Boolean.TRUE.equals(Hooks.RESPONSE_SUCCESS.invoke(response));
+            }
             return true;
-        } catch (Throwable t) {
+        } catch (ReflectiveOperationException | RuntimeException t) {
             Warnings.once("vault-economy-error", "Vault economy action failed: " + t.getMessage());
             return false;
         }
@@ -109,6 +116,9 @@ final class Integrations {
         static final Class<?> PERMISSION = type("net.milkbowl.vault.permission.Permission");
         static final Method DEPOSIT = method(ECONOMY, "depositPlayer", OfflinePlayer.class, double.class);
         static final Method WITHDRAW = method(ECONOMY, "withdrawPlayer", OfflinePlayer.class, double.class);
+        static final Method HAS = method(ECONOMY, "has", OfflinePlayer.class, double.class);
+        static final Method RESPONSE_SUCCESS = method(
+                type("net.milkbowl.vault.economy.EconomyResponse"), "transactionSuccess");
         static final Method PERMISSION_ADD = method(PERMISSION, "playerAdd", Player.class, String.class);
         static final Method PERMISSION_REMOVE = method(PERMISSION, "playerRemove", Player.class, String.class);
 
