@@ -8,13 +8,23 @@ public final class Nodes {
     private Nodes() {}
 
     public static Object get(Map<String, Object> root, String path) {
+        if (path.isEmpty()) {
+            return root.get(path);
+        }
+        int end = trimmedEnd(path);
         Object cursor = root;
-        for (String segment : path.split("\\.")) {
+        int start = 0;
+        while (start < end) {
             if (!(cursor instanceof Map<?, ?> map)) {
                 return null;
             }
-            cursor = map.get(segment);
+            int dot = path.indexOf('.', start);
+            if (dot < 0 || dot > end) {
+                dot = end;
+            }
+            cursor = map.get(segment(path, start, dot));
             if (cursor == null) return null;
+            start = dot + 1;
         }
         return cursor;
     }
@@ -35,12 +45,22 @@ public final class Nodes {
     }
 
     public static boolean contains(Map<String, Object> root, String path) {
+        if (path.isEmpty()) {
+            return root.containsKey(path);
+        }
+        int end = trimmedEnd(path);
         Object cursor = root;
-        String[] parts = path.split("\\.");
-        for (int i = 0; i < parts.length; i++) {
+        int start = 0;
+        while (start < end) {
             if (!(cursor instanceof Map<?, ?> map)) return false;
-            if (!map.containsKey(parts[i])) return false;
-            cursor = map.get(parts[i]);
+            int dot = path.indexOf('.', start);
+            if (dot < 0 || dot > end) {
+                dot = end;
+            }
+            String key = segment(path, start, dot);
+            if (!map.containsKey(key)) return false;
+            cursor = map.get(key);
+            start = dot + 1;
         }
         return true;
     }
@@ -58,5 +78,17 @@ public final class Nodes {
         if (!cursor.containsKey(last)) return false;
         cursor.remove(last);
         return true;
+    }
+
+    private static int trimmedEnd(String path) {
+        int end = path.length();
+        while (end > 0 && path.charAt(end - 1) == '.') {
+            end--;
+        }
+        return end;
+    }
+
+    private static String segment(String path, int start, int end) {
+        return start == 0 && end == path.length() ? path : path.substring(start, end);
     }
 }

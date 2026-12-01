@@ -1,5 +1,6 @@
 package dev.nixoly.nixlib.config;
 
+import dev.nixoly.nixlib.config.yaml.Nodes;
 import dev.nixoly.nixlib.utils.NumberUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -44,17 +45,7 @@ public final class MapCoercion {
     }
 
     public static boolean boolAt(@NotNull Map<String, Object> root, @NotNull String dottedPath, boolean fallback) {
-        String[] parts = dottedPath.split("\\.");
-        Object current = root;
-        for (String part : parts) {
-            if (!(current instanceof Map<?, ?> map)) {
-                return fallback;
-            }
-            current = map.get(part);
-            if (current == null) {
-                return fallback;
-            }
-        }
+        Object current = Nodes.get(root, dottedPath);
         if (current instanceof Boolean b) {
             return b;
         }
