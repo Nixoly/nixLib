@@ -82,26 +82,44 @@ public final class NixCommand extends Command {
                     out.add(name);
                 }
             }
+            addMatching(out, rootSuggestions(sender, alias, args, 0), args[0]);
             return out;
         }
 
         CommandSpec.Sub sub = spec.findSub(args[0]);
-        if (sub == null || !allowed(sender, sub.permission())) {
+        if (sub == null) {
+            List<String> out = new ArrayList<>();
+            addMatching(out, rootSuggestions(sender, alias, args, args.length - 1), args[args.length - 1]);
+            return out;
+        }
+        if (!allowed(sender, sub.permission())) {
             return new ArrayList<>();
         }
         int position = args.length - 2;
         if (position < 0 || position >= sub.argSuggestions().size()) {
             return new ArrayList<>();
         }
-        List<String> options = sub.argSuggestions().get(position).suggest(new CommandContext(sender, alias, args));
-        String prefix = args[args.length - 1].toLowerCase(Locale.ROOT);
         List<String> out = new ArrayList<>();
+        addMatching(out, sub.argSuggestions().get(position).suggest(new CommandContext(sender, alias, args)),
+                args[args.length - 1]);
+        return out;
+    }
+
+    private List<String> rootSuggestions(CommandSender sender, String alias, String[] args, int position) {
+        List<SuggestionProvider> providers = spec.rootArgSuggestions();
+        if (position < 0 || position >= providers.size()) {
+            return List.of();
+        }
+        return providers.get(position).suggest(new CommandContext(sender, alias, args));
+    }
+
+    private static void addMatching(List<String> out, List<String> options, String typed) {
+        String prefix = typed.toLowerCase(Locale.ROOT);
         for (String option : options) {
-            if (option != null && option.toLowerCase(Locale.ROOT).startsWith(prefix)) {
+            if (option != null && option.toLowerCase(Locale.ROOT).startsWith(prefix) && !out.contains(option)) {
                 out.add(option);
             }
         }
-        return out;
     }
 
     private boolean allowed(@NotNull CommandSender sender, String permission) {

@@ -18,6 +18,7 @@ public final class CommandSpec {
     private final CommandAction fallback;
     private final CommandAction permissionDenied;
     private final List<Sub> subs;
+    private final List<SuggestionProvider> rootArgs;
 
     private CommandSpec(Builder builder) {
         this.label = builder.label;
@@ -28,6 +29,7 @@ public final class CommandSpec {
         this.fallback = builder.fallback;
         this.permissionDenied = builder.permissionDenied;
         this.subs = List.copyOf(builder.subs);
+        this.rootArgs = List.copyOf(builder.rootArgs);
     }
 
     public static Builder builder(@NotNull String label) {
@@ -68,6 +70,10 @@ public final class CommandSpec {
 
     public @NotNull List<Sub> subs() {
         return subs;
+    }
+
+    public @NotNull List<SuggestionProvider> rootArgSuggestions() {
+        return rootArgs;
     }
 
     public @Nullable Sub findSub(@NotNull String token) {
@@ -179,6 +185,7 @@ public final class CommandSpec {
         private CommandAction fallback;
         private CommandAction permissionDenied;
         private final List<Sub> subs = new ArrayList<>();
+        private final List<SuggestionProvider> rootArgs = new ArrayList<>();
 
         Builder(@NotNull String label) {
             this.label = label;
@@ -227,6 +234,17 @@ public final class CommandSpec {
 
         public Builder sub(@NotNull Sub.Builder sub) {
             return sub(sub.build());
+        }
+
+        public Builder arg(@NotNull SuggestionProvider suggestions) {
+            this.rootArgs.add(suggestions);
+            return this;
+        }
+
+        public Builder arg(@NotNull Collection<String> options) {
+            List<String> snapshot = List.copyOf(options);
+            this.rootArgs.add(context -> snapshot);
+            return this;
         }
 
         public CommandSpec build() {
