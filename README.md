@@ -27,7 +27,7 @@ repositories {
     exclusiveContent {
         forRepositories(
             ivy {
-                url = uri("https://github.com/Nixoly/nixLib/releases/download/1.2.1")
+                url = uri("https://github.com/Nixoly/nixLib/releases/download/1.3.0")
                 patternLayout { artifact("[artifact]-[revision].[ext]") }
                 metadataSources { artifact() }
             }
@@ -37,9 +37,9 @@ repositories {
 }
 
 dependencies {
-    implementation("dev.nixoly.nixLib:api:1.2.1")
-    implementation("dev.nixoly.nixLib:core:1.2.1")
-    implementation("dev.nixoly.nixLib:folia:1.2.1")
+    implementation("dev.nixoly.nixLib:api:1.3.0")
+    implementation("dev.nixoly.nixLib:core:1.3.0")
+    implementation("dev.nixoly.nixLib:folia:1.3.0")
 }
 ```
 
@@ -326,6 +326,19 @@ finite connect and socket timeouts so an unreachable server cannot hold shutdown
   expose them through PlaceholderAPI only if the plugin is installed.
 - `LocationSerializer` / `ItemStackSerializer` (Base64) / `BlockDataSerializer`
   for stashing things in SQL columns or PDC values.
+- `ItemArrayCodec` - compact binary form for whole inventories. Only filled
+  slots are written, each as Paper's NBT bytes with the data version, so items
+  upgrade on load. `snapshot(contents)` copies an inventory on the server
+  thread, `encode` can then run on any thread. `checksum(bytes)` lets you skip
+  writes when nothing changed.
+- `TaskQueue` - one named worker thread that runs tasks in submit order.
+  `execute` logs failures, `submit`/`supply` hand them back through the future,
+  `close(timeout)` drains what is queued.
+- `Cooldown<K>` - per-key cooldowns, `tryAcquire(key, duration)` is atomic.
+- `InventoryUtils.giveOrDrop(player, items)` - fills the inventory and drops
+  the rest at the player's feet.
+- `CommandSpec.builder(...).arg(...)` - tab suggestions for arguments of the
+  root command itself, next to the subcommand names.
 
 ## Building from source
 
