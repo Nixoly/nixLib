@@ -27,7 +27,7 @@ repositories {
     exclusiveContent {
         forRepositories(
             ivy {
-                url = uri("https://github.com/Nixoly/nixLib/releases/download/1.3.0")
+                url = uri("https://github.com/Nixoly/nixLib/releases/download/1.4.0")
                 patternLayout { artifact("[artifact]-[revision].[ext]") }
                 metadataSources { artifact() }
             }
@@ -37,9 +37,9 @@ repositories {
 }
 
 dependencies {
-    implementation("dev.nixoly.nixLib:api:1.3.0")
-    implementation("dev.nixoly.nixLib:core:1.3.0")
-    implementation("dev.nixoly.nixLib:folia:1.3.0")
+    implementation("dev.nixoly.nixLib:api:1.4.0")
+    implementation("dev.nixoly.nixLib:core:1.4.0")
+    implementation("dev.nixoly.nixLib:folia:1.4.0")
 }
 ```
 
@@ -313,6 +313,97 @@ SQLite always runs on one connection because the driver serializes writes. Netwo
 finite connect and socket timeouts so an unreachable server cannot hold shutdown indefinitely.
 `SqliteDatabase` and `MysqlDatabase` still work as before and take an optional pool name.
 
+## Player data
+
+`PlayerDataStore<T>` keeps one value per online player in memory and writes changed values back in
+batches. Loads and saves share one worker thread per store, so the save queued on quit always lands
+before the load of a quick rejoin, and a rejoin before that save even runs keeps the same object.
+
+```java
+PlayerDataStore<Stats> stats = PlayerDataStore.<Stats>builder("Stats")
+        .loader(id -> db.queryOne("SELECT kills, deaths FROM stats WHERE uuid = ?", Stats::read, id.toString())
+                .orElseGet(Stats::new))
+        .saver(new PlayerDataStore.Saver<>() {
+            @Override
+            public void save(UUID id, Stats s) {
+                db.upsert("stats", List.of("uuid"), List.of("uuid", "kills", "deaths"), id.toString(), s.kills, s.deaths);
+            }
+
+            @Override
+            public void saveAll(Map<UUID, Stats> changed) {
+                db.batch("REPLACE INTO stats (uuid, kills, deaths) VALUES (?, ?, ?)", Stats.rows(changed));
+            }
+        })
+        .flushEvery(Duration.ofMinutes(2))
+        .build();
+stats.bind(this);
+
+stats.modify(player.getUniqueId(), s -> s.kills++);
+Stats mine = stats.get(player.getUniqueId());
+
+stats.close(Duration.ofSeconds(10));   // onDisable
+```
+
+`bind` loads during `AsyncPlayerPreLoginEvent`, so the value is ready by the time the player joins;
+a load that fails or takes longer than `loginTimeout` refuses the login instead of letting the
+player in with empty data. Quits unload. Only values touched through `modify` or `markDirty` are
+written, and a failed save stays dirty for the next flush. `get` never blocks and never allocates.
+
+## Sidebar and HUD
+
+`Sidebar` gives each player their own scoreboard with up to 15 lines. Lines live in team prefixes,
+so changing a line sends one packet and unchanged lines send nothing; there is no flicker. On Paper
+1.20.4+ the score numbers on the right are hidden. Folia and Canvas have no per-player scoreboards,
+so there the sidebar keeps its state without showing anything.
+
+```java
+Sidebar sidebar = Sidebar.show(player, ColorUtils.miniMessage("<gold>Survival"));
+sidebar.lines(List.of(
+        ColorUtils.parse("&7Kills: &f" + kills),
+        Component.empty(),
+        ColorUtils.parse("&eplay.example.net")));
+sidebar.line(0, ColorUtils.parse("&7Kills: &f" + (kills + 1)));
+
+Sidebar.forget(player.getUniqueId());   // on quit
+```
+
+`Hud` covers the other text slots. Action bars normally fade after two seconds; `Hud.actionBar`
+keeps one up for as long as you ask. Timed boss bars hide themselves and can drain their progress.
+All of it runs on one shared timer that stops when nobody has anything showing.
+
+```java
+Hud.actionBar(player, Component.text("In combat"), Duration.ofSeconds(15));
+Hud.bossBar(player, BossBar.bossBar(Component.text("Event ends"), 1f, BossBar.Color.RED, BossBar.Overlay.PROGRESS),
+        Duration.ofMinutes(5), true);
+Hud.title(player, Component.text("Round 2"), Component.text("Fight!"));
+```
+
+`Countdown` counts whole seconds on the global region, or on an entity's own scheduler with
+`startFor(entity)`. If the entity leaves, the countdown cancels and `onCancel` runs.
+
+```java
+Countdown.seconds(10)
+        .onTick(left -> Hud.actionBar(player, Component.text("Starting in " + left), Duration.ofSeconds(1)))
+        .onFinish(arena::start)
+        .onCancel(arena::reset)
+        .startFor(player);
+```
+
+## Regions
+
+`Cuboid` is an immutable block box with `contains`, `intersects`, `expand`, `forEachBlock` and a
+`world;x1,y1,z1;x2,y2,z2` text form for configs. `RegionIndex<T>` answers "which regions is this
+location in" without scanning every region: regions are bucketed by chunk, and very large ones
+(over 1024 chunks) sit in a short list of their own. Reads are lock-free and allocation-free, so
+`PlayerMoveEvent` can call it on every move.
+
+```java
+RegionIndex<Arena> arenas = new RegionIndex<>();
+arenas.add(Cuboid.parse(config.getString("arena.area")), arena);
+
+Arena here = arenas.first(event.getTo());
+```
+
 ## Other bits
 
 - `ColorUtils` - Adventure-only. `parse("&aHi &#ff0000there")` and
@@ -337,6 +428,15 @@ finite connect and socket timeouts so an unreachable server cannot hold shutdown
 - `Cooldown<K>` - per-key cooldowns, `tryAcquire(key, duration)` is atomic.
 - `InventoryUtils.giveOrDrop(player, items)` - fills the inventory and drops
   the rest at the player's feet.
+- `PdcKey<T>` - typed persistent data keys. Build them once as constants
+  (`PdcKey.uuid(plugin, "owner")`, `string`, `integer`, `bool`, `enumKey`, or
+  `of(key, type)`) and read or write items, entities and chunks with
+  `get`/`set`/`has`/`remove`. A value stored under another type reads as missing.
+- `VaultEconomy` (core) - `balance`, `has`, `withdraw`, `deposit`, `format`
+  through Vault. Without Vault or an economy plugin every call returns a
+  harmless default, and a provider that registers late is picked up.
+- `Scheduler.runForTimer(entity, task, retired, delay, period)` - entity timer
+  that tells you when the entity is gone.
 - `CommandSpec.builder(...).arg(...)` - tab suggestions for arguments of the
   root command itself, next to the subcommand names.
 

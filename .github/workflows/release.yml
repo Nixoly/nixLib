@@ -9,7 +9,7 @@ on:
       tag:
         description: Semver tag to build and publish
         required: true
-        default: "1.3.0"
+        default: "1.4.0"
 
 permissions:
   contents: write
@@ -41,13 +41,15 @@ jobs:
             core/build/libs/core-*.jar
             folia/build/libs/folia-*.jar
           body: |
-            Tools for plugins that store whole inventories and do heavy work off the server thread.
+            Player data that loads before join and saves in batches, plus sidebars, HUD timers, regions and Vault economy.
 
-            - ItemArrayCodec stores inventories in a compact binary form that only writes filled slots and upgrades items on load
-            - TaskQueue runs background work in order on one named thread and drains it on shutdown
-            - Cooldown keeps per-key cooldowns with an atomic tryAcquire
-            - InventoryUtils gives items to a player and drops what does not fit
-            - Root commands can suggest their own arguments in tab completion
+            - PlayerDataStore caches per-player data, writes only what changed and refuses the login if loading fails
+            - Sidebar updates single lines without flicker and hides score numbers on Paper 1.20.4+
+            - Hud keeps action bars up and runs timed boss bars on one shared timer
+            - Countdown counts down on the global region or an entity and reports when the entity leaves
+            - Cuboid and RegionIndex find the regions at a location without scanning all of them
+            - PdcKey reads and writes typed persistent data on items, entities and chunks
+            - VaultEconomy talks to the economy plugin through Vault and stays quiet when there is none
 
       - name: Publish to GitHub Packages
         continue-on-error: true
