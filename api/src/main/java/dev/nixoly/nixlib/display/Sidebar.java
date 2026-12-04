@@ -1,0 +1,194 @@
+package dev.nixoly.nixlib.display;
+
+import dev.nixoly.nixlib.NixLib;
+import io.papermc.paper.scoreboard.numbers.NumberFormat;
+import net.kyori.adventure.text.Component;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
+import org.bukkit.scoreboard.DisplaySlot;
+import org.bukkit.scoreboard.Objective;
+import org.bukkit.scoreboard.Scoreboard;
+import org.bukkit.scoreboard.Team;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+public final class Sidebar {
+
+    public static final int MAX_LINES = 15;
+
+    private static final String[] ENTRIES = new String[MAX_LINES];
+    private static final Map<UUID, Sidebar> ACTIVE = new ConcurrentHashMap<>();
+
+    static {
+        for (int i = 0; i < MAX_LINES; i++) {
+            ENTRIES[i] = "§" + Integer.toHexString(i) + "§r";
+        }
+    }
+
+    private final UUID playerId;
+    private final Scoreboard board;
+    private final Objective objective;
+    private final Team[] teams = new Team[MAX_LINES];
+    private final Component[] lines = new Component[MAX_LINES];
+    private Component title;
+    private int size;
+    private boolean closed;
+
+    private Sidebar(Player player, Component title, boolean supported) {
+        this.playerId = player.getUniqueId();
+        this.title = title;
+        if (!supported) {
+            this.board = null;
+            this.objective = null;
+            return;
+        }
+        this.board = Bukkit.getScoreboardManager().getNewScoreboard();
+        this.objective = board.registerNewObjective("nixlib_sidebar", "dummy", title);
+        objective.setDisplaySlot(DisplaySlot.SIDEBAR);
+        if (NixLib.isBootstrapped() && NixLib.get().capabilities().supportsBlankScoreNumbers()) {
+            objective.numberFormat(NumberFormat.blank());
+        }
+        player.setScoreboard(board);
+    }
+
+    public static Sidebar show(Player player, Component title) {
+        Objects.requireNonNull(title, "title");
+        boolean supported = !NixLib.isBootstrapped() || NixLib.get().capabilities().supportsCustomScoreboards();
+        Sidebar sidebar = new Sidebar(player, title, supported);
+        Sidebar previous = ACTIVE.put(player.getUniqueId(), sidebar);
+        if (previous != null) {
+            previous.closed = true;
+        }
+        return sidebar;
+    }
+
+    public static Sidebar of(UUID playerId) {
+        return ACTIVE.get(playerId);
+    }
+
+    public static void forget(UUID playerId) {
+        Sidebar sidebar = ACTIVE.remove(playerId);
+        if (sidebar != null) {
+            sidebar.closed = true;
+        }
+    }
+
+    public boolean isDisplayed() {
+        return board != null && !closed;
+    }
+
+    public UUID playerId() {
+        return playerId;
+    }
+
+    public Component title() {
+        return title;
+    }
+
+    public int size() {
+        return size;
+    }
+
+    public Component line(int index) {
+        return index < size ? lines[index] : null;
+    }
+
+    public void title(Component title) {
+        Objects.requireNonNull(title, "title");
+        if (title.equals(this.title)) {
+            return;
+        }
+        this.title = title;
+        if (isDisplayed()) {
+            objective.displayName(title);
+        }
+    }
+
+    public void lines(List<Component> content) {
+        if (content.size() > MAX_LINES) {
+            throw new IllegalArgumentException("a sidebar holds at most " + MAX_LINES + " lines, got " + content.size());
+        }
+        for (int i = 0; i < content.size(); i++) {
+            write(i, content.get(i));
+        }
+        shrink(content.size());
+    }
+
+    public void line(int index, Component text) {
+        if (index < 0 || index >= MAX_LINES) {
+            throw new IndexOutOfBoundsException("line " + index + " outside 0.." + (MAX_LINES - 1));
+        }
+        for (int i = size; i < index; i++) {
+            write(i, Component.empty());
+        }
+        write(index, text);
+    }
+
+    public void removeLine(int index) {
+        if (index < 0 || index >= size) {
+            return;
+        }
+        for (int i = index; i < size - 1; i++) {
+            write(i, lines[i + 1]);
+        }
+        shrink(size - 1);
+    }
+
+    public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        ACTIVE.remove(playerId, this);
+        if (board == null) {
+            return;
+        }
+        Player player = Bukkit.getPlayer(playerId);
+        if (player != null && player.getScoreboard() == board) {
+            player.setScoreboard(Bukkit.getScoreboardManager().getMainScoreboard());
+        }
+    }
+
+    private void write(int index, Component text) {
+        Objects.requireNonNull(text, "text");
+        if (index < size && text.equals(lines[index])) {
+            return;
+        }
+        lines[index] = text;
+        if (index >= size) {
+            size = index + 1;
+            if (isDisplayed()) {
+                objective.getScore(ENTRIES[index]).setScore(MAX_LINES - index);
+            }
+        }
+        if (isDisplayed()) {
+            team(index).prefix(text);
+        }
+    }
+
+    private void shrink(int newSize) {
+        for (int i = newSize; i < size; i++) {
+            lines[i] = null;
+            if (isDisplayed()) {
+                board.resetScores(ENTRIES[i]);
+            }
+        }
+        if (newSize < size) {
+            size = newSize;
+        }
+    }
+
+    private Team team(int index) {
+        Team team = teams[index];
+        if (team == null) {
+            team = board.registerNewTeam("nixlib_line_" + index);
+            team.addEntry(ENTRIES[index]);
+            teams[index] = team;
+        }
+        return team;
+    }
+}

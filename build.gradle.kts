@@ -14,6 +14,9 @@ allprojects {
         maven("https://repo.extendedclip.com/content/repositories/placeholderapi/")
         maven("https://repo.codemc.io/repository/maven-public/")
         maven("https://oss.sonatype.org/content/repositories/snapshots/")
+        maven("https://jitpack.io") {
+            content { includeGroup("com.github.MilkBowl") }
+        }
     }
 }
 

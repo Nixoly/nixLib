@@ -41,6 +41,14 @@ public final class ServerCapabilities {
         return version.isAtLeast(ServerVersion.V1_19);
     }
 
+    public boolean supportsCustomScoreboards() {
+        return !type.isMultithreaded();
+    }
+
+    public boolean supportsBlankScoreNumbers() {
+        return type.isPaperBased() && version.isAtLeast(ServerVersion.V1_20_4);
+    }
+
     @Override
     public String toString() {
         return "ServerCapabilities{" + type + " " + version + "}";

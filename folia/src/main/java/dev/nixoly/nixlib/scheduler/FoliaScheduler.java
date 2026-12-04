@@ -110,12 +110,19 @@ public final class FoliaScheduler implements Scheduler {
     }
 
     @Override
-    public ScheduledTask runForTimer(Entity entity, Consumer<ScheduledTask> task, long delayTicks, long periodTicks) {
+    public ScheduledTask runForTimer(Entity entity, Consumer<ScheduledTask> task, Runnable retired, long delayTicks, long periodTicks) {
         EntityScheduler es = entity.getScheduler();
         FoliaTask handle = new FoliaTask(null);
-        var raw = es.runAtFixedRate(plugin, t -> task.accept(handle), handle::cancel,
+        Runnable onRetired = retired == null ? handle::cancel : () -> {
+            handle.cancel();
+            retired.run();
+        };
+        var raw = es.runAtFixedRate(plugin, t -> task.accept(handle), onRetired,
                 Math.max(1, delayTicks), Math.max(1, periodTicks));
-        if (raw == null) return cancelled();
+        if (raw == null) {
+            if (retired != null) retired.run();
+            return cancelled();
+        }
         handle.bind(raw);
         return track(handle);
     }

@@ -14,6 +14,7 @@ public final class ServerVersion implements Comparable<ServerVersion> {
     public static final ServerVersion V1_19    = of(1, 19, 0);
     public static final ServerVersion V1_19_4  = of(1, 19, 4);
     public static final ServerVersion V1_20    = of(1, 20, 0);
+    public static final ServerVersion V1_20_4  = of(1, 20, 4);
     public static final ServerVersion V1_20_5  = of(1, 20, 5);
     public static final ServerVersion V1_20_6  = of(1, 20, 6);
     public static final ServerVersion V1_21    = of(1, 21, 0);

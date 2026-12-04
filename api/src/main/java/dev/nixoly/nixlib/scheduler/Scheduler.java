@@ -32,7 +32,11 @@ public interface Scheduler {
 
     ScheduledTask runForLater(Entity entity, Runnable task, long delayTicks);
 
-    ScheduledTask runForTimer(Entity entity, Consumer<ScheduledTask> task, long delayTicks, long periodTicks);
+    default ScheduledTask runForTimer(Entity entity, Consumer<ScheduledTask> task, long delayTicks, long periodTicks) {
+        return runForTimer(entity, task, null, delayTicks, periodTicks);
+    }
+
+    ScheduledTask runForTimer(Entity entity, Consumer<ScheduledTask> task, Runnable retired, long delayTicks, long periodTicks);
 
     void cancelAll();
 

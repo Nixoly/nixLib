@@ -29,6 +29,15 @@ class ServerCapabilitiesTest {
     }
 
     @Test
+    void scoreboardsFollowThreadingAndBlankNumbersNeedPaper1_20_4() {
+        assertThat(new ServerCapabilities(ServerType.FOLIA, ServerVersion.V1_21).supportsCustomScoreboards()).isFalse();
+        assertThat(new ServerCapabilities(ServerType.PAPER, ServerVersion.V1_16_5).supportsCustomScoreboards()).isTrue();
+        assertThat(new ServerCapabilities(ServerType.PAPER, ServerVersion.V1_20).supportsBlankScoreNumbers()).isFalse();
+        assertThat(new ServerCapabilities(ServerType.PAPER, ServerVersion.V1_20_4).supportsBlankScoreNumbers()).isTrue();
+        assertThat(new ServerCapabilities(ServerType.SPIGOT, ServerVersion.V1_21).supportsBlankScoreNumbers()).isFalse();
+    }
+
+    @Test
     void canvasIsTreatedAsMultithreadedPaperFork() {
         ServerCapabilities caps = new ServerCapabilities(ServerType.CANVAS, ServerVersion.V1_21_4);
         assertThat(caps.supportsFolia()).isTrue();

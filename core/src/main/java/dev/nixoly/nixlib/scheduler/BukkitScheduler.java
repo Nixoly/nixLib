@@ -136,7 +136,7 @@ public final class BukkitScheduler implements Scheduler {
     }
 
     @Override
-    public ScheduledTask runForTimer(Entity entity, Consumer<ScheduledTask> task, long delayTicks, long periodTicks) {
+    public ScheduledTask runForTimer(Entity entity, Consumer<ScheduledTask> task, Runnable retired, long delayTicks, long periodTicks) {
         if (isDisabled()) return CANCELLED;
         try {
             BukkitTimerHandle handle = new BukkitTimerHandle();
@@ -145,6 +145,7 @@ public final class BukkitScheduler implements Scheduler {
                     () -> {
                         if (!attached(entity)) {
                             handle.cancel();
+                            if (retired != null) retired.run();
                             return;
                         }
                         task.accept(handle);
