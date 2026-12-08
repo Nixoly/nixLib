@@ -1,0 +1,9 @@
+prefix: "&8[&6Test&8] "
+home:
+  set: "{prefix}&aHome &f{name}&a saved."
+  missing: "&cNo home called {name}."
+help:
+  - "&6Commands"
+  - "&e/home &7- teleport home"
+disabled: ""
+only-english: "English only"

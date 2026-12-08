@@ -1,0 +1,131 @@
+package dev.nixoly.nixlib.messages;
+
+import be.seeseemelk.mockbukkit.MockBukkit;
+import be.seeseemelk.mockbukkit.MockPlugin;
+import be.seeseemelk.mockbukkit.ServerMock;
+import be.seeseemelk.mockbukkit.entity.PlayerMock;
+import dev.nixoly.nixlib.utils.ColorUtils;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.stream.Stream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class MessagesTest {
+
+    private ServerMock server;
+    private MockPlugin plugin;
+    private Path lang;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        server = MockBukkit.mock();
+        plugin = MockBukkit.createMockPlugin("nixlib");
+        lang = plugin.getDataFolder().toPath().resolve("lang");
+        delete(lang);
+    }
+
+    @AfterEach
+    void tearDown() throws IOException {
+        delete(lang);
+        MockBukkit.unmock();
+    }
+
+    @Test
+    void picksPlayerLocale() {
+        Messages messages = Messages.builder(plugin).build();
+        PlayerMock turkish = server.addPlayer();
+        turkish.setLocale(Locale.forLanguageTag("tr-TR"));
+        PlayerMock english = server.addPlayer();
+        english.setLocale(Locale.US);
+
+        assertThat(plain(messages.get(turkish, "home.set", "name", "Ev"))).isEqualTo("[Deneme] Ev evi kaydedildi.");
+        assertThat(plain(messages.get(english, "home.set", "name", "base"))).isEqualTo("[Test] Home base saved.");
+        assertThat(messages.lines(turkish, "help")).hasSize(2);
+        assertThat(messages.locales()).contains("en", "tr");
+    }
+
+    @Test
+    void fallsBackToDefaultLocale() {
+        Messages messages = Messages.builder(plugin).build();
+        PlayerMock german = server.addPlayer();
+        german.setLocale(Locale.GERMANY);
+        PlayerMock turkish = server.addPlayer();
+        turkish.setLocale(Locale.forLanguageTag("tr-TR"));
+
+        assertThat(plain(messages.get(german, "home.missing", "name", "x"))).isEqualTo("No home called x.");
+        assertThat(plain(messages.get(turkish, "only-english"))).isEqualTo("English only");
+        assertThat(plain(messages.get(server.getConsoleSender(), "home.missing", "name", "y"))).isEqualTo("No home called y.");
+        assertThat(plain(messages.get(german, "nope.nothing"))).isEqualTo("nope.nothing");
+    }
+
+    @Test
+    void placeholderValueIsNotParsed() {
+        Messages messages = Messages.builder(plugin).build();
+        PlayerMock player = server.addPlayer();
+
+        Component out = messages.get(player, "home.missing", "name", "<red>&ahacker");
+
+        assertThat(plain(out)).isEqualTo("No home called <red>&ahacker.");
+        Component styled = messages.get(player, "home.missing", "name", Component.text("Blue", NamedTextColor.BLUE));
+        assertThat(plain(styled)).isEqualTo("No home called Blue.");
+        assertThat(plain(messages.get(player, "home.missing"))).isEqualTo("No home called {name}.");
+    }
+
+    @Test
+    void emptyMessageSendsNothing() {
+        Messages messages = Messages.builder(plugin).build();
+        PlayerMock player = server.addPlayer();
+
+        messages.send(player, "disabled");
+        messages.send(player, "home.missing", "name", "a");
+
+        assertThat(plain(player.nextComponentMessage())).isEqualTo("No home called a.");
+        assertThat(player.nextComponentMessage()).isNull();
+    }
+
+    @Test
+    void syncAddsNewKeysAndKeepsEdits() throws IOException {
+        Files.createDirectories(lang);
+        Files.writeString(lang.resolve("en.yml"), "prefix: \"&8[&cMine&8] \"\nhome:\n  set: \"{prefix}saved {name}\"\n",
+                StandardCharsets.UTF_8);
+        Files.writeString(lang.resolve("de.yml"), "home:\n  missing: \"Kein Zuhause {name}\"\n", StandardCharsets.UTF_8);
+
+        Messages messages = Messages.builder(plugin).build();
+        PlayerMock german = server.addPlayer();
+        german.setLocale(Locale.GERMANY);
+
+        String written = Files.readString(lang.resolve("en.yml"), StandardCharsets.UTF_8);
+        assertThat(written).contains("&cMine").contains("only-english");
+        assertThat(plain(messages.get(german, "home.set", "name", "x"))).isEqualTo("[Mine] saved x");
+        assertThat(plain(messages.get(german, "home.missing", "name", "x"))).isEqualTo("Kein Zuhause x");
+        assertThat(Files.exists(lang.resolve("tr.yml"))).isTrue();
+    }
+
+    private static String plain(Component component) {
+        return ColorUtils.stripColor(component);
+    }
+
+    private static void delete(Path dir) throws IOException {
+        if (!Files.exists(dir)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(dir)) {
+            List<Path> paths = walk.sorted(Comparator.reverseOrder()).toList();
+            for (Path p : paths) {
+                Files.deleteIfExists(p);
+            }
+        }
+    }
+}

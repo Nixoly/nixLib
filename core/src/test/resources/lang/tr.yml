@@ -1,0 +1,8 @@
+prefix: "&8[&6Deneme&8] "
+home:
+  set: "{prefix}&a{name} evi kaydedildi."
+  missing: "&c{name} adinda ev yok."
+help:
+  - "&6Komutlar"
+  - "&e/home &7- eve git"
+disabled: ""

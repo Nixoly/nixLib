@@ -2,6 +2,7 @@ package dev.nixoly.nixlib.utils;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 
@@ -53,6 +54,11 @@ public final class ColorUtils {
     public static Component translate(String input) {
         if (input == null || input.isEmpty()) return Component.empty();
         return TRANSLATED.get(input);
+    }
+
+    public static Component translate(String input, TagResolver... resolvers) {
+        if (input == null || input.isEmpty()) return Component.empty();
+        return MINI.deserialize(legacyToMiniMessage(input), resolvers);
     }
 
     public static List<Component> parseAll(List<String> lines) {

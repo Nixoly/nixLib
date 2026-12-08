@@ -1,0 +1,330 @@
+package dev.nixoly.nixlib.messages;
+
+import dev.nixoly.nixlib.config.ConfigException;
+import dev.nixoly.nixlib.config.template.SyncOptions;
+import dev.nixoly.nixlib.config.template.TemplateSync;
+import dev.nixoly.nixlib.config.yaml.YamlReader;
+import dev.nixoly.nixlib.utils.ColorUtils;
+import dev.nixoly.nixlib.utils.ResourceFiles;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.ComponentLike;
+import net.kyori.adventure.text.JoinConfiguration;
+import net.kyori.adventure.text.minimessage.tag.Tag;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
+import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
+import org.yaml.snakeyaml.error.YAMLException;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+public final class Messages {
+
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{([A-Za-z0-9_.-]+)}");
+    private static final String VERSION_KEY = "config-version";
+    private static final String PREFIX_KEY = "prefix";
+
+    private final Plugin plugin;
+    private final String folder;
+    private final String defaultLocale;
+    private final Set<String> reportedMissing = ConcurrentHashMap.newKeySet();
+    private volatile Map<String, Map<String, Entry>> locales = Map.of();
+
+    private Messages(Builder builder) {
+        this.plugin = builder.plugin;
+        this.folder = builder.folder;
+        this.defaultLocale = builder.defaultLocale;
+    }
+
+    public static Builder builder(Plugin plugin) {
+        return new Builder(Objects.requireNonNull(plugin, "plugin"));
+    }
+
+    public void send(CommandSender target, String key, Object... pairs) {
+        Entry entry = find(target, key);
+        if (entry == null) {
+            target.sendMessage(missing(key));
+            return;
+        }
+        if (entry.lines.isEmpty()) {
+            return;
+        }
+        Map<String, Object> values = values(pairs);
+        for (Line line : entry.lines) {
+            target.sendMessage(line.render(values));
+        }
+    }
+
+    public Component get(CommandSender target, String key, Object... pairs) {
+        List<Component> lines = lines(target, key, pairs);
+        return lines.size() == 1 ? lines.get(0) : Component.join(JoinConfiguration.newlines(), lines);
+    }
+
+    public List<Component> lines(CommandSender target, String key, Object... pairs) {
+        Entry entry = find(target, key);
+        if (entry == null) {
+            return List.of(missing(key));
+        }
+        Map<String, Object> values = values(pairs);
+        List<Component> out = new ArrayList<>(entry.lines.size());
+        for (Line line : entry.lines) {
+            out.add(line.render(values));
+        }
+        return out;
+    }
+
+    public boolean has(String key) {
+        Map<String, Entry> table = locales.get(defaultLocale);
+        return table != null && table.containsKey(key);
+    }
+
+    public Set<String> locales() {
+        return locales.keySet();
+    }
+
+    public void reload() {
+        Path dir = plugin.getDataFolder().toPath().resolve(folder);
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            throw new ConfigException("failed to create " + dir, e);
+        }
+        for (String name : ResourceFiles.list(plugin, folder)) {
+            if (!name.endsWith(".yml")) {
+                continue;
+            }
+            try (InputStream bundled = plugin.getResource(folder + "/" + name)) {
+                if (bundled != null) {
+                    TemplateSync.synchronizeFile(bundled, dir.resolve(name),
+                            SyncOptions.create().onWarning(w -> plugin.getLogger().warning(folder + "/" + name + ": " + w)));
+                }
+            } catch (IOException e) {
+                throw new ConfigException("failed to read bundled " + folder + "/" + name, e);
+            }
+        }
+
+        Map<String, Map<String, String>> raw = new HashMap<>();
+        try (Stream<Path> files = Files.list(dir)) {
+            for (Path file : (Iterable<Path>) files::iterator) {
+                String name = file.getFileName().toString();
+                if (!name.endsWith(".yml") || !Files.isRegularFile(file)) {
+                    continue;
+                }
+                raw.put(normalize(name.substring(0, name.length() - 4)), read(file));
+            }
+        } catch (IOException e) {
+            throw new ConfigException("failed to list " + dir, e);
+        }
+
+        Map<String, Map<String, Entry>> loaded = new HashMap<>();
+        for (Map.Entry<String, Map<String, String>> locale : raw.entrySet()) {
+            loaded.put(locale.getKey(), compile(locale.getValue(), raw.get(defaultLocale)));
+        }
+        locales = Map.copyOf(loaded);
+        reportedMissing.clear();
+    }
+
+    private Entry find(CommandSender target, String key) {
+        Map<String, Map<String, Entry>> current = locales;
+        if (target instanceof Player player) {
+            Locale locale = player.locale();
+            String full = normalize(locale.toString());
+            Entry entry = lookup(current, full, key);
+            if (entry != null) {
+                return entry;
+            }
+            String language = normalize(locale.getLanguage());
+            if (!language.equals(full)) {
+                entry = lookup(current, language, key);
+                if (entry != null) {
+                    return entry;
+                }
+            }
+        }
+        return lookup(current, defaultLocale, key);
+    }
+
+    private static Entry lookup(Map<String, Map<String, Entry>> current, String locale, String key) {
+        Map<String, Entry> table = current.get(locale);
+        return table == null ? null : table.get(key);
+    }
+
+    private Component missing(String key) {
+        if (reportedMissing.add(key)) {
+            plugin.getLogger().warning("Missing message '" + key + "' in " + folder + "/" + defaultLocale + ".yml");
+        }
+        return Component.text(key);
+    }
+
+    private static Map<String, Entry> compile(Map<String, String> own, Map<String, String> fallback) {
+        String prefix = own.get(PREFIX_KEY);
+        if (prefix == null && fallback != null) {
+            prefix = fallback.get(PREFIX_KEY);
+        }
+        Map<String, Entry> out = new HashMap<>(own.size() * 2);
+        for (Map.Entry<String, String> e : own.entrySet()) {
+            out.put(e.getKey(), Entry.of(e.getValue(), prefix == null ? "" : prefix));
+        }
+        return out;
+    }
+
+    private static Map<String, String> read(Path file) {
+        Map<String, Object> data;
+        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            data = YamlReader.read(reader);
+        } catch (IOException e) {
+            throw new ConfigException("failed to read " + file, e);
+        } catch (YAMLException | IllegalStateException e) {
+            throw new ConfigException("invalid yaml in " + file + ": " + e.getMessage(), e);
+        }
+        Map<String, String> flat = new HashMap<>();
+        flatten("", data, flat);
+        flat.remove(VERSION_KEY);
+        return flat;
+    }
+
+    private static void flatten(String path, Map<?, ?> node, Map<String, String> out) {
+        for (Map.Entry<?, ?> e : node.entrySet()) {
+            String key = path.isEmpty() ? String.valueOf(e.getKey()) : path + "." + e.getKey();
+            Object value = e.getValue();
+            if (value instanceof Map<?, ?> child) {
+                flatten(key, child, out);
+            } else if (value instanceof List<?> list) {
+                StringBuilder joined = new StringBuilder();
+                for (int i = 0; i < list.size(); i++) {
+                    if (i > 0) {
+                        joined.append('\n');
+                    }
+                    joined.append(list.get(i) == null ? "" : list.get(i));
+                }
+                out.put(key, list.isEmpty() ? "" : joined.toString());
+            } else if (value != null) {
+                out.put(key, String.valueOf(value));
+            }
+        }
+    }
+
+    private static Map<String, Object> values(Object[] pairs) {
+        if (pairs.length == 0) {
+            return Map.of();
+        }
+        if (pairs.length % 2 != 0) {
+            throw new IllegalArgumentException("placeholders come in name/value pairs");
+        }
+        Map<String, Object> out = new HashMap<>(pairs.length);
+        for (int i = 0; i < pairs.length; i += 2) {
+            if (!(pairs[i] instanceof String name)) {
+                throw new IllegalArgumentException("placeholder name at index " + i + " is not a string");
+            }
+            out.put(name, pairs[i + 1]);
+        }
+        return out;
+    }
+
+    private static String normalize(String locale) {
+        return locale.toLowerCase(Locale.ROOT).replace('-', '_');
+    }
+
+    private record Entry(List<Line> lines) {
+
+        static Entry of(String text, String prefix) {
+            if (text.isEmpty()) {
+                return new Entry(List.of());
+            }
+            String[] split = text.split("\n", -1);
+            List<Line> lines = new ArrayList<>(split.length);
+            for (String part : split) {
+                lines.add(Line.of(part, prefix));
+            }
+            return new Entry(List.copyOf(lines));
+        }
+    }
+
+    private record Line(String template, boolean hasArgs) {
+
+        static Line of(String text, String prefix) {
+            Matcher m = PLACEHOLDER.matcher(text);
+            StringBuilder out = new StringBuilder(text.length() + 16);
+            boolean args = false;
+            while (m.find()) {
+                String name = m.group(1);
+                String replacement;
+                if (PREFIX_KEY.equals(name)) {
+                    replacement = prefix;
+                } else {
+                    replacement = "<arg:'" + name + "'>";
+                    args = true;
+                }
+                m.appendReplacement(out, Matcher.quoteReplacement(replacement));
+            }
+            m.appendTail(out);
+            return new Line(out.toString(), args);
+        }
+
+        Component render(Map<String, Object> values) {
+            if (!hasArgs) {
+                return ColorUtils.translate(template);
+            }
+            return ColorUtils.translate(template, TagResolver.resolver("arg", (queue, context) -> {
+                String name = queue.popOr("arg needs a name").value();
+                Object value = values.get(name);
+                if (value == null) {
+                    return Tag.selfClosingInserting(Component.text("{" + name + "}"));
+                }
+                if (value instanceof ComponentLike component) {
+                    return Tag.selfClosingInserting(component);
+                }
+                return Tag.selfClosingInserting(Component.text(String.valueOf(value)));
+            }));
+        }
+    }
+
+    public static final class Builder {
+
+        private final Plugin plugin;
+        private String folder = "lang";
+        private String defaultLocale = "en";
+
+        private Builder(Plugin plugin) {
+            this.plugin = plugin;
+        }
+
+        public Builder folder(String folder) {
+            if (folder == null || folder.isBlank()) {
+                throw new IllegalArgumentException("folder must not be blank");
+            }
+            this.folder = folder;
+            return this;
+        }
+
+        public Builder defaultLocale(String locale) {
+            if (locale == null || locale.isBlank()) {
+                throw new IllegalArgumentException("locale must not be blank");
+            }
+            this.defaultLocale = normalize(locale);
+            return this;
+        }
+
+        public Messages build() {
+            Messages messages = new Messages(this);
+            messages.reload();
+            return messages;
+        }
+    }
+}
