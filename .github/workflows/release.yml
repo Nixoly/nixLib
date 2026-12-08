@@ -9,7 +9,7 @@ on:
       tag:
         description: Semver tag to build and publish
         required: true
-        default: "1.4.0"
+        default: "1.5.0"
 
 permissions:
   contents: write
@@ -41,15 +41,17 @@ jobs:
             core/build/libs/core-*.jar
             folia/build/libs/folia-*.jar
           body: |
-            Player data that loads before join and saves in batches, plus sidebars, HUD timers, regions and Vault economy.
+            Per-player lang files, typed command arguments, chat prompts, SQL schema migrations and configs that reload when edited.
 
-            - PlayerDataStore caches per-player data, writes only what changed and refuses the login if loading fails
-            - Sidebar updates single lines without flicker and hides score numbers on Paper 1.20.4+
-            - Hud keeps action bars up and runs timed boss bars on one shared timer
-            - Countdown counts down on the global region or an entity and reports when the entity leaves
-            - Cuboid and RegionIndex find the regions at a location without scanning all of them
-            - PdcKey reads and writes typed persistent data on items, entities and chunks
-            - VaultEconomy talks to the economy plugin through Vault and stays quiet when there is none
+            - Messages loads lang files in the player's language, keeps them in sync with the jar and inserts placeholders as plain text
+            - Command arguments can be typed, with parsing, tab completion and a usage line on bad input
+            - ChatPrompt asks a player for input in chat with validation, retries, timeout and cancel words
+            - SchemaMigrator applies numbered SQL scripts once, in order, with per-dialect variants
+            - ConfigWatcher reloads configs and lang folders after they change on disk
+            - CustomItem attaches click, use, attack and break handlers plus cooldowns to items by id
+            - PlayerSnapshot saves and restores inventory, stats, effects and location, and encodes to bytes
+            - ProxyMessenger sends and receives BungeeCord/Velocity plugin messages and queues them until a player is online
+            - Events registers Bukkit listeners as lambdas that can expire; TimeUtils parses and formats durations like 1d 2h
 
       - name: Publish to GitHub Packages
         continue-on-error: true

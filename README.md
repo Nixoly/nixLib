@@ -27,7 +27,7 @@ repositories {
     exclusiveContent {
         forRepositories(
             ivy {
-                url = uri("https://github.com/Nixoly/nixLib/releases/download/1.4.0")
+                url = uri("https://github.com/Nixoly/nixLib/releases/download/1.5.0")
                 patternLayout { artifact("[artifact]-[revision].[ext]") }
                 metadataSources { artifact() }
             }
@@ -37,9 +37,9 @@ repositories {
 }
 
 dependencies {
-    implementation("dev.nixoly.nixLib:api:1.4.0")
-    implementation("dev.nixoly.nixLib:core:1.4.0")
-    implementation("dev.nixoly.nixLib:folia:1.4.0")
+    implementation("dev.nixoly.nixLib:api:1.5.0")
+    implementation("dev.nixoly.nixLib:core:1.5.0")
+    implementation("dev.nixoly.nixLib:folia:1.5.0")
 }
 ```
 
@@ -119,6 +119,50 @@ for (String w : cfg.warnings()) getLogger().warning(w);
 If a key is missing, mistyped or fails its validator, the default value is
 kept and a warning is added to `cfg.warnings()`. The plugin never crashes
 because somebody wrote `max-homes: banana`.
+
+`ConfigWatcher` reloads files when someone edits them on disk. One daemon thread
+watches every registered file, waits for writes to settle (500 ms by default) and
+runs the reload on the global region. A file whose content did not actually
+change is skipped, so the write-back `load` does is not seen as an edit, and a
+broken file keeps the previous values with a warning in the console.
+
+```java
+ConfigWatcher watcher = ConfigWatcher.start(this)
+        .watch(cfg, () -> getLogger().info("config.yml reloaded"))
+        .watch(getDataFolder().toPath().resolve("lang"), messages::reload);
+
+watcher.close();   // onDisable
+```
+
+## Messages
+
+Lang files under `lang/` in the plugin jar are copied to the data folder and
+kept in sync through `TemplateSync`: new keys show up after an update, edited
+lines stay as the server owner left them, and extra files they drop into the
+folder are loaded too. Each player gets the file matching their client
+language (`tr_tr`, then `tr`, then the default), the console gets the default.
+
+```yaml
+# lang/en.yml
+prefix: "<gold>[Homes]</gold> "
+home:
+  set: "{prefix}&aHome <white>{name}</white> saved."
+  help:
+    - "&e/home set <name>"
+    - "&e/home <name>"
+```
+
+```java
+Messages messages = Messages.builder(this).folder("lang").defaultLocale("en").build();
+
+messages.send(player, "home.set", "name", homeName);
+List<Component> help = messages.lines(player, "home.help");
+```
+
+Placeholder values are inserted as plain text, so a home called `<red>x` or
+`&kx` shows up literally. Pass a `Component` when you want formatting. An empty
+message sends nothing, which lets server owners turn single lines off; a missing
+key prints the key itself and logs one warning.
 
 ## Scheduler
 
@@ -313,6 +357,30 @@ SQLite always runs on one connection because the driver serializes writes. Netwo
 finite connect and socket timeouts so an unreachable server cannot hold shutdown indefinitely.
 `SqliteDatabase` and `MysqlDatabase` still work as before and take an optional pool name.
 
+### Schema migrations
+
+Put numbered scripts in the jar (`V1__create_homes.sql`, `V2__add_world.sql`) and
+`SchemaMigrator` applies the ones the database has not seen yet, each in its own
+transaction, and records them in a history table. A script named for a dialect
+(`V2__add_world.postgresql.sql`) wins over the plain one on that database. Steps
+that need Java code go in with `step`.
+
+```java
+SchemaMigrator.Result result = SchemaMigrator.builder(db, "homes_schema")
+        .resources(this, "db/migrations")
+        .step(3, "backfill coins", connection -> {
+            try (Statement st = connection.createStatement()) {
+                st.executeUpdate("UPDATE homes SET coins = 0 WHERE coins IS NULL");
+            }
+        })
+        .run();
+result.warnings().forEach(getLogger()::warning);
+```
+
+A failing migration rolls back and stops the run with the version in the
+message. Editing a script after it ran only produces a warning, so a fixed typo
+in an old file does not lock anyone out.
+
 ## Player data
 
 `PlayerDataStore<T>` keeps one value per online player in memory and writes changed values back in
@@ -404,6 +472,109 @@ arenas.add(Cuboid.parse(config.getString("arena.area")), arena);
 Arena here = arenas.first(event.getTo());
 ```
 
+## Commands
+
+`CommandSpec` builds a command tree for `NixCommand`. Arguments can be typed:
+they are parsed before the action runs, tab completion comes from the type, and
+a bad value answers with the reason and a generated usage line.
+
+```java
+CommandSpec spec = CommandSpec.builder("eco")
+        .sub(CommandSpec.sub("give")
+                .arg("target", Args.player())
+                .arg("amount", Args.integer(1, 10_000))
+                .optional("reason", Args.greedyString(), "none")
+                .action(ctx -> {
+                    Player target = ctx.get("target");
+                    int amount = ctx.get("amount");
+                    economy.deposit(target, amount, ctx.get("reason"));
+                }))
+        .build();
+```
+
+`/eco give Steve abc` answers `Not a whole number: abc` and
+`Usage: /eco give <target> <amount> [reason...]`. Swap the reply with
+`onInvalidArgument((ctx, problem) -> ...)`. `Args` has `player`,
+`offlinePlayer`, `integer`, `decimal`, `bool`, `word`, `greedyString`, `choice`,
+`enumValue`, `world`, `material` and `duration`; anything else is an
+`ArgumentType` that throws `ArgumentException`.
+
+## Chat prompts
+
+Ask a player to type something in chat. The answer never reaches public chat,
+invalid input shows the error and waits again, and the prompt ends on timeout,
+quit or a cancel word.
+
+```java
+ChatPrompt.ask(player)
+        .message(Component.text("How many coins? Type 'cancel' to stop."))
+        .parse(Integer::parseInt, Component.text("That is not a number."))
+        .maxAttempts(3)
+        .timeout(Duration.ofSeconds(30))
+        .onCancel(reason -> player.sendMessage(Component.text("Stopped: " + reason)))
+        .then(amount -> shop.buy(player, amount));
+```
+
+`then` and `onCancel` run on the player's own thread. A new prompt for the same
+player closes the old one with `REPLACED`.
+
+## Custom items
+
+Register an item once and its handlers follow every copy of it. The id lives in
+the item's persistent data, so renamed or re-lored copies still work.
+
+```java
+CustomItems.register(CustomItem.builder("magic_wand")
+        .item(() -> ItemBuilder.of(Material.BLAZE_ROD).name("&dMagic wand").build())
+        .onRightClick(ctx -> ctx.player().launchProjectile(SmallFireball.class))
+        .cooldown(Duration.ofSeconds(3), ctx -> ctx.player().sendActionBar(Component.text("Recharging")))
+        .undroppable()
+        .build());
+
+CustomItems.give(player, "magic_wand", 1);
+```
+
+There are also `onLeftClick`, `onConsume`, `onAttack` and `onBreakBlock`; call
+`ctx.cancel()` to cancel the underlying event. `CustomItems.of(stack)` returns
+the registered item or `null`.
+
+## Player snapshots
+
+`PlayerSnapshot` captures inventory, ender chest, experience, health, food,
+effects, game mode, flight and location, and puts them back later. It is meant
+for arenas and minigames that take players' things away for a while.
+
+```java
+PlayerSnapshot before = PlayerSnapshot.capture(player);
+PlayerSnapshot.reset(player);
+// ... the match ...
+before.restore(player);
+before.restore(player, EnumSet.of(PlayerSnapshot.Part.INVENTORY, PlayerSnapshot.Part.HEALTH));
+```
+
+`restore` moves itself to the player's thread when needed and teleports with
+`teleportAsync`. `encode()` / `PlayerSnapshot.decode(bytes)` turn a snapshot
+into bytes for a database row, so a crash in the middle of a match does not
+eat anyone's inventory.
+
+## Proxy messaging
+
+`ProxyMessenger` talks to BungeeCord or Velocity over the `BungeeCord` channel
+without extra dependencies.
+
+```java
+ProxyMessenger proxy = ProxyMessenger.register(this);
+
+proxy.connect(player, "lobby");
+proxy.forward("ALL", "homes:sync", payload);
+Subscription sub = proxy.listen("homes:sync", bytes -> applySync(bytes));
+proxy.playerCount("lobby").thenAccept(count -> ...);
+```
+
+Plugin messages need an online player to travel through. When nobody is
+online, outgoing messages wait in a queue of up to 100 and go out a tick after
+someone joins. Queries time out after five seconds.
+
 ## Other bits
 
 - `ColorUtils` - Adventure-only. `parse("&aHi &#ff0000there")` and
@@ -439,6 +610,12 @@ Arena here = arenas.first(event.getTo());
   that tells you when the entity is gone.
 - `CommandSpec.builder(...).arg(...)` - tab suggestions for arguments of the
   root command itself, next to the subcommand names.
+- `Events.listen(PlayerMoveEvent.class)` - Bukkit listeners as lambdas, with
+  `filter`, `priority`, `ignoreCancelled`, `expireAfter(duration)` and
+  `expireAfterCalls(n)`. `handler(...)` returns a `Subscription` to close.
+- `TimeUtils` - `parse("1d 2h30m")` to a `Duration`, `format(duration)` to
+  `1d 2h 30m` with your own unit labels if you like, `formatClock` for
+  `01:02:30` and `toTicks` for the scheduler.
 
 ## Building from source
 
