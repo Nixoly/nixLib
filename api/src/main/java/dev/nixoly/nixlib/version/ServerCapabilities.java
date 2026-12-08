@@ -37,6 +37,10 @@ public final class ServerCapabilities {
         return version.isAtLeast(ServerVersion.V1_16_5);
     }
 
+    public boolean supportsKeyedEffects() {
+        return version.isAtLeast(ServerVersion.V1_18);
+    }
+
     public boolean supportsModernSounds() {
         return version.isAtLeast(ServerVersion.V1_19);
     }

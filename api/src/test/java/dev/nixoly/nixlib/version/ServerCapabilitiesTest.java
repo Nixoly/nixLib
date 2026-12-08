@@ -38,6 +38,12 @@ class ServerCapabilitiesTest {
     }
 
     @Test
+    void effectKeysNeed1_18() {
+        assertThat(new ServerCapabilities(ServerType.PAPER, ServerVersion.V1_17).supportsKeyedEffects()).isFalse();
+        assertThat(new ServerCapabilities(ServerType.PAPER, ServerVersion.V1_18).supportsKeyedEffects()).isTrue();
+    }
+
+    @Test
     void canvasIsTreatedAsMultithreadedPaperFork() {
         ServerCapabilities caps = new ServerCapabilities(ServerType.CANVAS, ServerVersion.V1_21_4);
         assertThat(caps.supportsFolia()).isTrue();
