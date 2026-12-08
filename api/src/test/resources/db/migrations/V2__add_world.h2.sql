@@ -1,0 +1,1 @@
+ALTER TABLE homes ADD COLUMN world VARCHAR(64) DEFAULT 'world';

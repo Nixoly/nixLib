@@ -1,12 +1,16 @@
 package dev.nixoly.nixlib.command;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BiConsumer;
 
 public final class NixCommand extends Command {
 
@@ -34,6 +38,15 @@ public final class NixCommand extends Command {
             return true;
         }
 
+        CommandSpec.Sub sub = args.length == 0 ? null : spec.findSub(args[0]);
+        if (sub == null && !spec.rootArguments().isEmpty()) {
+            if (parse(context, spec.rootArguments(), 0, usage(label, null, spec.rootArguments()))
+                    && spec.rootAction() != null) {
+                spec.rootAction().run(context);
+            }
+            return true;
+        }
+
         if (args.length == 0) {
             if (spec.rootAction() != null) {
                 spec.rootAction().run(context);
@@ -41,7 +54,6 @@ public final class NixCommand extends Command {
             return true;
         }
 
-        CommandSpec.Sub sub = spec.findSub(args[0]);
         if (sub == null) {
             CommandAction fallback = spec.fallback() != null ? spec.fallback() : spec.rootAction();
             if (fallback != null) {
@@ -52,6 +64,10 @@ public final class NixCommand extends Command {
 
         if (!allowed(sender, sub.permission())) {
             deny(context);
+            return true;
+        }
+
+        if (!sub.arguments().isEmpty() && !parse(context, sub.arguments(), 1, usage(label, sub, sub.arguments()))) {
             return true;
         }
 
@@ -96,16 +112,92 @@ public final class NixCommand extends Command {
             return new ArrayList<>();
         }
         int position = args.length - 2;
-        if (position < 0 || position >= sub.argSuggestions().size()) {
-            return new ArrayList<>();
-        }
+        CommandContext context = new CommandContext(sender, alias, args);
         List<String> out = new ArrayList<>();
-        addMatching(out, sub.argSuggestions().get(position).suggest(new CommandContext(sender, alias, args)),
-                args[args.length - 1]);
+        if (!sub.arguments().isEmpty()) {
+            addMatching(out, typedSuggestions(sub.arguments(), position, context), args[args.length - 1]);
+            return out;
+        }
+        if (position < 0 || position >= sub.argSuggestions().size()) {
+            return out;
+        }
+        addMatching(out, sub.argSuggestions().get(position).suggest(context), args[args.length - 1]);
         return out;
     }
 
+    private boolean parse(CommandContext context, List<CommandSpec.Argument> arguments, int offset, String usage) {
+        String[] args = context.args();
+        int index = offset;
+        for (CommandSpec.Argument argument : arguments) {
+            if (index >= args.length) {
+                if (!argument.optional()) {
+                    report(context, new ArgumentProblem(argument.name(), null,
+                            Component.text("Missing argument <" + argument.name() + ">", NamedTextColor.RED), usage));
+                    return false;
+                }
+                context.put(argument.name(), argument.fallback());
+                continue;
+            }
+            String input;
+            if (argument.type().greedy()) {
+                input = String.join(" ", Arrays.asList(args).subList(index, args.length));
+                index = args.length;
+            } else {
+                input = args[index++];
+            }
+            try {
+                context.put(argument.name(), argument.type().parse(context, input));
+            } catch (ArgumentException e) {
+                report(context, new ArgumentProblem(argument.name(), input, e.component(), usage));
+                return false;
+            }
+        }
+        if (index < args.length) {
+            report(context, new ArgumentProblem(null, args[index],
+                    Component.text("Too many arguments", NamedTextColor.RED), usage));
+            return false;
+        }
+        return true;
+    }
+
+    private void report(CommandContext context, ArgumentProblem problem) {
+        BiConsumer<CommandContext, ArgumentProblem> handler = spec.invalidArgument();
+        if (handler != null) {
+            handler.accept(context, problem);
+            return;
+        }
+        context.sender().sendMessage(problem.message());
+        context.sender().sendMessage(Component.text("Usage: " + problem.usage(), NamedTextColor.GRAY));
+    }
+
+    private static String usage(String label, CommandSpec.Sub sub, List<CommandSpec.Argument> arguments) {
+        StringBuilder out = new StringBuilder("/").append(label);
+        if (sub != null) {
+            out.append(' ').append(sub.primary());
+        }
+        for (CommandSpec.Argument argument : arguments) {
+            out.append(' ').append(argument.usage());
+        }
+        return out.toString();
+    }
+
+    private static List<String> typedSuggestions(List<CommandSpec.Argument> arguments, int position, CommandContext context) {
+        if (position < 0) {
+            return List.of();
+        }
+        for (int i = 0; i < arguments.size(); i++) {
+            CommandSpec.Argument argument = arguments.get(i);
+            if (i == position || (argument.type().greedy() && position > i)) {
+                return argument.type().suggest(context);
+            }
+        }
+        return List.of();
+    }
+
     private List<String> rootSuggestions(CommandSender sender, String alias, String[] args, int position) {
+        if (!spec.rootArguments().isEmpty()) {
+            return typedSuggestions(spec.rootArguments(), position, new CommandContext(sender, alias, args));
+        }
         List<SuggestionProvider> providers = spec.rootArgSuggestions();
         if (position < 0 || position >= providers.size()) {
             return List.of();

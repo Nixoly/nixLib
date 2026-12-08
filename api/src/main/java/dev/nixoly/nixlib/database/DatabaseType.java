@@ -204,6 +204,10 @@ public enum DatabaseType {
         return names.stream().map(format).collect(Collectors.joining(delimiter));
     }
 
+    static void checkTable(String name) {
+        checkIdentifier(name, TABLE);
+    }
+
     private static void checkIdentifier(String name, Pattern pattern) {
         if (name == null || !pattern.matcher(name).matches()) {
             throw new IllegalArgumentException("Not a plain SQL identifier: " + name);

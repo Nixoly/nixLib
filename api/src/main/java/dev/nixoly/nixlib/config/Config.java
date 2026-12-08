@@ -49,6 +49,10 @@ public abstract class Config {
         return List.copyOf(warnings);
     }
 
+    public final Path file() {
+        return file;
+    }
+
     public final void load(Path file) {
         this.file = file;
         String text;

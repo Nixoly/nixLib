@@ -5,11 +5,15 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.HashMap;
+import java.util.Map;
+
 public final class CommandContext {
 
     private final CommandSender sender;
     private final String label;
     private final String[] args;
+    private final Map<String, Object> values = new HashMap<>(4);
 
     public CommandContext(@NotNull CommandSender sender, @NotNull String label, @NotNull String[] args) {
         this.sender = sender;
@@ -48,5 +52,27 @@ public final class CommandContext {
     public @NotNull String argOr(int index, @NotNull String fallback) {
         String value = arg(index);
         return value == null ? fallback : value;
+    }
+
+    @SuppressWarnings("unchecked")
+    public <T> T get(@NotNull String name) {
+        if (!values.containsKey(name)) {
+            throw new IllegalArgumentException("no argument named <" + name + ">");
+        }
+        return (T) values.get(name);
+    }
+
+    @SuppressWarnings("unchecked")
+    public <T> T getOr(@NotNull String name, T fallback) {
+        Object value = values.get(name);
+        return value == null ? fallback : (T) value;
+    }
+
+    public boolean has(@NotNull String name) {
+        return values.get(name) != null;
+    }
+
+    void put(@NotNull String name, @Nullable Object value) {
+        values.put(name, value);
     }
 }

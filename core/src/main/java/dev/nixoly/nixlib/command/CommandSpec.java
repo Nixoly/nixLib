@@ -6,7 +6,11 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.BiConsumer;
 
 public final class CommandSpec {
 
@@ -19,6 +23,8 @@ public final class CommandSpec {
     private final CommandAction permissionDenied;
     private final List<Sub> subs;
     private final List<SuggestionProvider> rootArgs;
+    private final List<Argument> rootArguments;
+    private final BiConsumer<CommandContext, ArgumentProblem> invalidArgument;
 
     private CommandSpec(Builder builder) {
         this.label = builder.label;
@@ -30,6 +36,8 @@ public final class CommandSpec {
         this.permissionDenied = builder.permissionDenied;
         this.subs = List.copyOf(builder.subs);
         this.rootArgs = List.copyOf(builder.rootArgs);
+        this.rootArguments = checked(builder.rootArguments, builder.rootArgs);
+        this.invalidArgument = builder.invalidArgument;
     }
 
     public static Builder builder(@NotNull String label) {
@@ -76,6 +84,14 @@ public final class CommandSpec {
         return rootArgs;
     }
 
+    @NotNull List<Argument> rootArguments() {
+        return rootArguments;
+    }
+
+    @Nullable BiConsumer<CommandContext, ArgumentProblem> invalidArgument() {
+        return invalidArgument;
+    }
+
     public @Nullable Sub findSub(@NotNull String token) {
         for (Sub sub : subs) {
             for (String name : sub.names()) {
@@ -87,18 +103,58 @@ public final class CommandSpec {
         return null;
     }
 
+    private static List<Argument> checked(List<Argument> arguments, List<SuggestionProvider> suggestions) {
+        if (!arguments.isEmpty() && !suggestions.isEmpty()) {
+            throw new IllegalStateException("use either arg(suggestions) or typed arg(name, type) on one command, not both");
+        }
+        Set<String> names = new HashSet<>();
+        boolean optionalSeen = false;
+        for (int i = 0; i < arguments.size(); i++) {
+            Argument argument = arguments.get(i);
+            if (!names.add(argument.name())) {
+                throw new IllegalStateException("duplicate argument <" + argument.name() + ">");
+            }
+            if (argument.optional()) {
+                optionalSeen = true;
+            } else if (optionalSeen) {
+                throw new IllegalStateException("required argument <" + argument.name() + "> comes after an optional one");
+            }
+            if (argument.type().greedy() && i != arguments.size() - 1) {
+                throw new IllegalStateException("greedy argument <" + argument.name() + "> must be the last one");
+            }
+        }
+        return List.copyOf(arguments);
+    }
+
+    private static Argument argument(String name, ArgumentType<?> type, boolean optional, Object fallback) {
+        if (name == null || name.isBlank() || name.indexOf(' ') >= 0) {
+            throw new IllegalArgumentException("argument name must be one word");
+        }
+        return new Argument(name, Objects.requireNonNull(type, "type"), optional, fallback);
+    }
+
+    record Argument(String name, ArgumentType<?> type, boolean optional, Object fallback) {
+
+        String usage() {
+            String label = type.greedy() ? name + "..." : name;
+            return optional ? "[" + label + "]" : "<" + label + ">";
+        }
+    }
+
     public static final class Sub {
 
         private final List<String> names;
         private final String permission;
         private final CommandAction action;
         private final List<SuggestionProvider> argSuggestions;
+        private final List<Argument> arguments;
 
         private Sub(Builder builder) {
             this.names = List.copyOf(builder.names);
             this.permission = builder.permission;
             this.action = builder.action;
             this.argSuggestions = List.copyOf(builder.argSuggestions);
+            this.arguments = checked(builder.arguments, builder.argSuggestions);
         }
 
         public @NotNull List<String> names() {
@@ -121,12 +177,17 @@ public final class CommandSpec {
             return argSuggestions;
         }
 
+        @NotNull List<Argument> arguments() {
+            return arguments;
+        }
+
         public static final class Builder {
 
             private final List<String> names = new ArrayList<>();
             private String permission;
             private CommandAction action;
             private final List<SuggestionProvider> argSuggestions = new ArrayList<>();
+            private final List<Argument> arguments = new ArrayList<>();
 
             Builder(@NotNull String name) {
                 this.names.add(name);
@@ -169,6 +230,16 @@ public final class CommandSpec {
                 return this;
             }
 
+            public Builder arg(@NotNull String name, @NotNull ArgumentType<?> type) {
+                this.arguments.add(argument(name, type, false, null));
+                return this;
+            }
+
+            public Builder optional(@NotNull String name, @NotNull ArgumentType<?> type, @Nullable Object fallback) {
+                this.arguments.add(argument(name, type, true, fallback));
+                return this;
+            }
+
             public Sub build() {
                 return new Sub(this);
             }
@@ -186,6 +257,8 @@ public final class CommandSpec {
         private CommandAction permissionDenied;
         private final List<Sub> subs = new ArrayList<>();
         private final List<SuggestionProvider> rootArgs = new ArrayList<>();
+        private final List<Argument> rootArguments = new ArrayList<>();
+        private BiConsumer<CommandContext, ArgumentProblem> invalidArgument;
 
         Builder(@NotNull String label) {
             this.label = label;
@@ -244,6 +317,21 @@ public final class CommandSpec {
         public Builder arg(@NotNull Collection<String> options) {
             List<String> snapshot = List.copyOf(options);
             this.rootArgs.add(context -> snapshot);
+            return this;
+        }
+
+        public Builder arg(@NotNull String name, @NotNull ArgumentType<?> type) {
+            this.rootArguments.add(argument(name, type, false, null));
+            return this;
+        }
+
+        public Builder optional(@NotNull String name, @NotNull ArgumentType<?> type, @Nullable Object fallback) {
+            this.rootArguments.add(argument(name, type, true, fallback));
+            return this;
+        }
+
+        public Builder onInvalidArgument(@Nullable BiConsumer<CommandContext, ArgumentProblem> handler) {
+            this.invalidArgument = handler;
             return this;
         }
 
