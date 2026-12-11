@@ -46,6 +46,10 @@ final class Integrations {
         }
     }
 
+    static boolean placeholdersAvailable() {
+        return Hooks.SET_PLACEHOLDERS != null;
+    }
+
     static String parsePlaceholders(Player player, String text) {
         Method setPlaceholders = Hooks.SET_PLACEHOLDERS;
         if (setPlaceholders == null) {
@@ -81,6 +85,20 @@ final class Integrations {
         } catch (ReflectiveOperationException | RuntimeException t) {
             Warnings.once("vault-economy-error", "Vault economy action failed: " + t.getMessage());
             return false;
+        }
+    }
+
+    static Boolean hasMoney(Player player, double amount) {
+        Object economy = provider(Hooks.ECONOMY);
+        if (economy == null || Hooks.HAS == null) {
+            Warnings.once("vault-economy", "Vault economy not found; money checks fail.");
+            return null;
+        }
+        try {
+            return Boolean.TRUE.equals(Hooks.HAS.invoke(economy, player, amount));
+        } catch (ReflectiveOperationException | RuntimeException t) {
+            Warnings.once("vault-economy-error", "Vault economy check failed: " + t.getMessage());
+            return null;
         }
     }
 

@@ -7,7 +7,7 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.InventoryHolder;
 
-final class PaperInventoryServerMock extends ServerMock {
+public final class PaperInventoryServerMock extends ServerMock {
 
     @Override
     public InventoryMock createInventory(InventoryHolder owner, int size, String title) {
