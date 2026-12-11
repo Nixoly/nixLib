@@ -195,7 +195,7 @@ public final class SkullBuilder {
             if (!assignProfileField(meta, profile)) {
                 trySetProfileViaSetter(meta, profile);
             }
-        } catch (Throwable ignored) {
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
         }
     }
 
@@ -212,7 +212,7 @@ public final class SkullBuilder {
                         field.set(meta, gameProfile);
                         return true;
                     }
-                } catch (Throwable ignored) {
+                } catch (ReflectiveOperationException | RuntimeException ignored) {
                 }
             }
             type = type.getSuperclass();
@@ -230,7 +230,7 @@ public final class SkullBuilder {
                     method.setAccessible(true);
                     method.invoke(meta, gameProfile);
                     return;
-                } catch (Throwable ignored) {
+                } catch (ReflectiveOperationException | RuntimeException ignored) {
                     return;
                 }
             }

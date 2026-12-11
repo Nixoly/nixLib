@@ -18,9 +18,11 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -123,6 +125,31 @@ class ProxyMessengerTest {
 
         assertThat(count).isCompletedWithValue(12);
         assertThat(servers).isCompletedWithValue(List.of("lobby", "survival", "creative"));
+    }
+
+    @Test
+    void brokenListenerDoesNotStarveTheNextOne() throws IOException {
+        RecordingPlayer player = join("Alex");
+        List<String> received = new ArrayList<>();
+        messenger.listen("myplugin:sync", data -> {
+            throw new IllegalStateException("listener bug");
+        });
+        messenger.listen("myplugin:sync", data -> received.add(new String(data, StandardCharsets.UTF_8)));
+
+        incoming(player, "myplugin:sync", "hello");
+
+        assertThat(received).containsExactly("hello");
+    }
+
+    @Test
+    void timedOutRequestsAreDropped() {
+        join("Alex");
+        messenger.requestTimeout(Duration.ofMillis(20));
+
+        CompletableFuture<Integer> count = messenger.playerCount("nowhere");
+
+        assertThatThrownBy(count::join).hasCauseInstanceOf(TimeoutException.class);
+        assertThat(messenger.waitingRequests()).isZero();
     }
 
     private RecordingPlayer join(String name) {

@@ -130,7 +130,7 @@ final class DefaultActions {
     private static Component json(String value) {
         try {
             return GsonComponentSerializer.gson().deserialize(value);
-        } catch (Throwable t) {
+        } catch (RuntimeException invalidJson) {
             return ColorUtils.translate(value);
         }
     }

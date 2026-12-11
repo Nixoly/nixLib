@@ -29,7 +29,7 @@ public final class HeadDatabaseSupport {
             }
             Object result = getItemHead.invoke(database, id.trim());
             return result instanceof ItemStack stack ? stack.clone() : null;
-        } catch (Throwable ignored) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
             return null;
         }
     }
@@ -46,7 +46,7 @@ public final class HeadDatabaseSupport {
                 Class<?> apiClass = Class.forName("me.arcaniax.hdb.api.HeadDatabaseAPI");
                 getItemHead = apiClass.getMethod("getItemHead", String.class);
                 api = apiClass.getConstructor().newInstance();
-            } catch (Throwable ignored) {
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
                 api = null;
                 getItemHead = null;
             }

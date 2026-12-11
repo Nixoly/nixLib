@@ -14,6 +14,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -34,7 +35,6 @@ public final class ProxyMessenger {
 
     static final String CHANNEL = "BungeeCord";
     static final int MAX_QUEUED = 100;
-    private static final long REQUEST_TIMEOUT_SECONDS = 5L;
 
     private static ProxyMessenger instance;
 
@@ -44,6 +44,8 @@ public final class ProxyMessenger {
     private final Map<String, ConcurrentLinkedQueue<CompletableFuture<Object>>> pending = new ConcurrentHashMap<>();
     private final Deque<byte[]> queue = new ArrayDeque<>();
     private final Subscription joins;
+    private volatile Duration requestTimeout = Duration.ofSeconds(5);
+    private volatile int maxQueued = MAX_QUEUED;
 
     private ProxyMessenger(Plugin plugin) {
         this.plugin = plugin;
@@ -80,6 +82,22 @@ public final class ProxyMessenger {
         current.pending.clear();
     }
 
+    public ProxyMessenger requestTimeout(Duration timeout) {
+        if (timeout.isNegative() || timeout.isZero()) {
+            throw new IllegalArgumentException("timeout must be positive");
+        }
+        this.requestTimeout = timeout;
+        return this;
+    }
+
+    public ProxyMessenger maxQueued(int frames) {
+        if (frames < 0) {
+            throw new IllegalArgumentException("frames must not be negative");
+        }
+        this.maxQueued = frames;
+        return this;
+    }
+
     public void connect(Player player, String server) {
         sendVia(player, frame("Connect", server));
     }
@@ -114,11 +132,21 @@ public final class ProxyMessenger {
         }
     }
 
+    int waitingRequests() {
+        int total = 0;
+        for (ConcurrentLinkedQueue<CompletableFuture<Object>> waiting : pending.values()) {
+            total += waiting.size();
+        }
+        return total;
+    }
+
     @SuppressWarnings("unchecked")
     private <T> CompletableFuture<T> request(String key, byte[] frame) {
         CompletableFuture<Object> future = new CompletableFuture<>();
-        pending.computeIfAbsent(key, k -> new ConcurrentLinkedQueue<>()).add(future);
-        future.orTimeout(REQUEST_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        ConcurrentLinkedQueue<CompletableFuture<Object>> waiting = pending.computeIfAbsent(key, k -> new ConcurrentLinkedQueue<>());
+        waiting.add(future);
+        future.orTimeout(requestTimeout.toMillis(), TimeUnit.MILLISECONDS)
+                .whenComplete((value, error) -> waiting.remove(future));
         send(frame);
         return (CompletableFuture<T>) (CompletableFuture<?>) future;
     }
@@ -127,7 +155,11 @@ public final class ProxyMessenger {
         Iterator<? extends Player> online = Bukkit.getOnlinePlayers().iterator();
         if (!online.hasNext()) {
             synchronized (queue) {
-                if (queue.size() >= MAX_QUEUED) {
+                int limit = maxQueued;
+                if (limit == 0) {
+                    return;
+                }
+                while (queue.size() >= limit) {
                     queue.pollFirst();
                 }
                 queue.addLast(frame);
@@ -181,7 +213,11 @@ public final class ProxyMessenger {
         byte[] data = new byte[length];
         in.readFully(data);
         for (Consumer<byte[]> handler : handlers) {
-            handler.accept(Arrays.copyOf(data, data.length));
+            try {
+                handler.accept(Arrays.copyOf(data, data.length));
+            } catch (RuntimeException e) {
+                plugin.getLogger().log(Level.SEVERE, "Proxy listener for " + channel + " failed", e);
+            }
         }
     }
 

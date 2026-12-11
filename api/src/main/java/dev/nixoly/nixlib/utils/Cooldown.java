@@ -3,10 +3,14 @@ package dev.nixoly.nixlib.utils;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class Cooldown<K> {
 
+    private static final int PURGE_EVERY = 512;
+
     private final Map<K, Long> until = new ConcurrentHashMap<>();
+    private final AtomicInteger writes = new AtomicInteger();
 
     private Cooldown() {
     }
@@ -33,6 +37,7 @@ public final class Cooldown<K> {
             return;
         }
         until.put(key, System.nanoTime() + duration.toNanos());
+        maybePurge();
     }
 
     public boolean tryAcquire(K key, Duration duration) {
@@ -40,16 +45,16 @@ public final class Cooldown<K> {
             return true;
         }
         long now = System.nanoTime();
-        long end = now + duration.toNanos();
-        boolean[] acquired = new boolean[1];
-        until.compute(key, (ignored, current) -> {
-            if (current == null || now - current >= 0L) {
-                acquired[0] = true;
-                return end;
-            }
-            return current;
-        });
-        return acquired[0];
+        Long seen = until.get(key);
+        if (seen != null && now - seen < 0L) {
+            return false;
+        }
+        Long end = now + duration.toNanos();
+        boolean acquired = until.compute(key, (ignored, current) -> current == null || now - current >= 0L ? end : current) == end;
+        if (acquired) {
+            maybePurge();
+        }
+        return acquired;
     }
 
     public long remainingMillis(K key) {
@@ -74,6 +79,12 @@ public final class Cooldown<K> {
         int before = until.size();
         until.values().removeIf(end -> now - end >= 0L);
         return before - until.size();
+    }
+
+    private void maybePurge() {
+        if (writes.incrementAndGet() % PURGE_EVERY == 0) {
+            purge();
+        }
     }
 
     public int size() {

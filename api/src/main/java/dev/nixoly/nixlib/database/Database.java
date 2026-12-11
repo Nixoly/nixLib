@@ -147,7 +147,7 @@ public interface Database extends AutoCloseable {
 
     /** Starts database shutdown without holding the calling thread. */
     default CompletableFuture<Boolean> closeAsync(Duration timeout) {
-        return CompletableFuture.supplyAsync(() -> close(timeout));
+        return CompletableFuture.supplyAsync(() -> close(timeout), executor());
     }
 
     /**
@@ -159,7 +159,7 @@ public interface Database extends AutoCloseable {
         if (timeout.isNegative()) {
             throw new IllegalArgumentException("timeout must not be negative");
         }
-        CompletableFuture<Void> close = CompletableFuture.runAsync(this::close);
+        CompletableFuture<Void> close = CompletableFuture.runAsync(this::close, executor());
         try {
             close.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
             return true;

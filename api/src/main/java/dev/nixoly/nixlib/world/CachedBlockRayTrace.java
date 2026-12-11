@@ -121,7 +121,7 @@ public final class CachedBlockRayTrace {
             }
             Block block = hit.getHitBlock();
             return block != null && !block.getType().isAir();
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
             return false;
         }
     }

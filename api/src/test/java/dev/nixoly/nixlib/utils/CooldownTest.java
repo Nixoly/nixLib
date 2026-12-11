@@ -34,4 +34,18 @@ class CooldownTest {
         cooldown.remove(3);
         assertThat(cooldown.active(3)).isFalse();
     }
+
+    @Test
+    void expiredEntriesDoNotPileUp() throws Exception {
+        Cooldown<Integer> cooldown = Cooldown.create();
+        for (int i = 0; i < 600; i++) {
+            cooldown.tryAcquire(i, Duration.ofNanos(1));
+        }
+        Thread.sleep(2);
+        for (int i = 600; i < 1100; i++) {
+            cooldown.tryAcquire(i, Duration.ofNanos(1));
+        }
+
+        assertThat(cooldown.size()).isLessThan(600);
+    }
 }

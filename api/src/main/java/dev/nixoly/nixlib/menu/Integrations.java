@@ -10,6 +10,7 @@ import org.bukkit.plugin.messaging.Messenger;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.io.IOException;
 import java.lang.reflect.Method;
 
 final class Integrations {
@@ -25,7 +26,7 @@ final class Integrations {
             if (!messenger.isOutgoingChannelRegistered(plugin, BUNGEE_CHANNEL)) {
                 messenger.registerOutgoingPluginChannel(plugin, BUNGEE_CHANNEL);
             }
-        } catch (Throwable ignored) {
+        } catch (IllegalArgumentException ignored) {
         }
     }
 
@@ -40,7 +41,7 @@ final class Integrations {
             out.writeUTF("Connect");
             out.writeUTF(server.trim());
             player.sendPluginMessage(plugin, BUNGEE_CHANNEL, stream.toByteArray());
-        } catch (Throwable t) {
+        } catch (IOException | RuntimeException t) {
             Warnings.once("bungee", "Could not send BungeeCord connect message: " + t.getMessage());
         }
     }
@@ -54,7 +55,7 @@ final class Integrations {
         try {
             Object result = setPlaceholders.invoke(null, player, text);
             return result == null ? text : result.toString();
-        } catch (Throwable t) {
+        } catch (ReflectiveOperationException | RuntimeException t) {
             Warnings.once("papi-error", "PlaceholderAPI parsing failed: " + t.getMessage());
             return text;
         }
@@ -93,7 +94,7 @@ final class Integrations {
         try {
             method.invoke(permissions, player, node);
             return true;
-        } catch (Throwable t) {
+        } catch (ReflectiveOperationException | RuntimeException t) {
             Warnings.once("vault-permission-error", "Vault permission action failed: " + t.getMessage());
             return false;
         }
