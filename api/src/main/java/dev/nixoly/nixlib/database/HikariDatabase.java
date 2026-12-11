@@ -3,6 +3,7 @@ package dev.nixoly.nixlib.database;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import dev.nixoly.nixlib.NixLib;
+import dev.nixoly.nixlib.concurrent.ThreadGuard;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -16,6 +17,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -37,6 +39,7 @@ public abstract class HikariDatabase implements Database {
     private final AtomicReference<CompletableFuture<Boolean>> asyncClose = new AtomicReference<>();
     private final String poolName;
     private final DatabaseType type;
+    private volatile long slowQueryNanos;
 
     protected HikariDatabase(HikariConfig config) {
         this(config, DatabaseType.fromJdbcUrl(config.getJdbcUrl()));
@@ -81,26 +84,36 @@ public abstract class HikariDatabase implements Database {
 
     @Override
     public void execute(String sql, Object... params) {
+        ThreadGuard.blocking("Database.execute");
+        long started = System.nanoTime();
         try (Connection c = borrow(); PreparedStatement ps = c.prepareStatement(sql)) {
             Statements.bind(ps, params);
             ps.execute();
         } catch (SQLException e) {
             throw new DatabaseException("execute failed: " + sql, e);
+        } finally {
+            reportIfSlow(sql, started);
         }
     }
 
     @Override
     public int update(String sql, Object... params) {
+        ThreadGuard.blocking("Database.update");
+        long started = System.nanoTime();
         try (Connection c = borrow(); PreparedStatement ps = c.prepareStatement(sql)) {
             Statements.bind(ps, params);
             return ps.executeUpdate();
         } catch (SQLException e) {
             throw new DatabaseException("update failed: " + sql, e);
+        } finally {
+            reportIfSlow(sql, started);
         }
     }
 
     @Override
     public <T> Optional<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
+        ThreadGuard.blocking("Database.queryOne");
+        long started = System.nanoTime();
         try (Connection c = borrow(); PreparedStatement ps = c.prepareStatement(sql)) {
             Statements.bind(ps, params);
             try (ResultSet rs = ps.executeQuery()) {
@@ -108,11 +121,15 @@ public abstract class HikariDatabase implements Database {
             }
         } catch (SQLException e) {
             throw new DatabaseException("queryOne failed: " + sql, e);
+        } finally {
+            reportIfSlow(sql, started);
         }
     }
 
     @Override
     public <T> List<T> queryMany(String sql, RowMapper<T> mapper, Object... params) {
+        ThreadGuard.blocking("Database.queryMany");
+        long started = System.nanoTime();
         List<T> out = new ArrayList<>();
         try (Connection c = borrow(); PreparedStatement ps = c.prepareStatement(sql)) {
             Statements.bind(ps, params);
@@ -121,6 +138,8 @@ public abstract class HikariDatabase implements Database {
             }
         } catch (SQLException e) {
             throw new DatabaseException("queryMany failed: " + sql, e);
+        } finally {
+            reportIfSlow(sql, started);
         }
         return out;
     }
@@ -188,6 +207,26 @@ public abstract class HikariDatabase implements Database {
         return update(type.upsert(table, keyColumns, columns), values);
     }
 
+    public HikariDatabase slowQueryThreshold(Duration threshold) {
+        this.slowQueryNanos = threshold == null ? 0L : Math.max(0L, threshold.toNanos());
+        return this;
+    }
+
+    @Override
+    public long insert(String sql, Object... params) {
+        long started = System.nanoTime();
+        try {
+            return Database.super.insert(sql, params);
+        } finally {
+            reportIfSlow(sql, started);
+        }
+    }
+
+    @Override
+    public Executor executor() {
+        return asyncExecutor;
+    }
+
     /** The database behind this pool, or null when its JDBC URL matches none of the built-in types. */
     public DatabaseType type() {
         return type;
@@ -252,6 +291,17 @@ public abstract class HikariDatabase implements Database {
 
     public boolean isClosed() {
         return closed.get();
+    }
+
+    private void reportIfSlow(String sql, long started) {
+        long limit = slowQueryNanos;
+        if (limit <= 0L) {
+            return;
+        }
+        long took = System.nanoTime() - started;
+        if (took >= limit) {
+            NixLib.logger().warning("[" + poolName + "] slow query (" + TimeUnit.NANOSECONDS.toMillis(took) + " ms): " + sql);
+        }
     }
 
     private <T> CompletableFuture<T> submitAsync(Supplier<T> task) {

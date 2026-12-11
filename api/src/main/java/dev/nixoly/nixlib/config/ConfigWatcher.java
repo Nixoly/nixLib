@@ -1,6 +1,7 @@
 package dev.nixoly.nixlib.config;
 
 import dev.nixoly.nixlib.NixLib;
+import dev.nixoly.nixlib.concurrent.Futures;
 import org.bukkit.plugin.Plugin;
 
 import java.io.IOException;
@@ -20,9 +21,11 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
@@ -68,16 +71,15 @@ public final class ConfigWatcher implements AutoCloseable {
         if (file == null) {
             throw new ConfigException("load the config before watching it");
         }
-        return watch(file, () -> {
-            config.reload();
-            if (afterReload != null) {
-                afterReload.run();
-            }
-        });
+        return register(file, config::reload, () -> config.loadAsync(file, afterReload));
     }
 
     public ConfigWatcher watch(Path path, Runnable reload) {
         Objects.requireNonNull(reload, "reload");
+        return register(path, reload, null);
+    }
+
+    private ConfigWatcher register(Path path, Runnable reload, Supplier<CompletableFuture<?>> offThreadReload) {
         Path absolute = path.toAbsolutePath().normalize();
         boolean directory = Files.isDirectory(absolute);
         Path dir = directory ? absolute : absolute.getParent();
@@ -92,7 +94,7 @@ public final class ConfigWatcher implements AutoCloseable {
         } catch (IOException e) {
             throw new UncheckedIOException("could not watch " + dir, e);
         }
-        Target target = new Target(absolute, directory, reload);
+        Target target = new Target(absolute, directory, reload, offThreadReload);
         target.fingerprint = fingerprint(target);
         targets.add(target);
         return this;
@@ -157,9 +159,20 @@ public final class ConfigWatcher implements AutoCloseable {
             }
             it.remove();
             Target target = entry.getKey();
-            if (fingerprint(target) != target.fingerprint) {
-                runOnServer(() -> reload(target));
+            if (fingerprint(target) == target.fingerprint) {
+                continue;
             }
+            if (target.offThreadReload == null) {
+                runOnServer(() -> reload(target));
+                continue;
+            }
+            target.offThreadReload.get().whenComplete((ignored, error) -> {
+                if (error != null) {
+                    plugin.getLogger().log(Level.WARNING, "Reloading " + target.path.getFileName()
+                            + " failed, keeping the previous values: " + Futures.unwrap(error).getMessage());
+                }
+                target.fingerprint = fingerprint(target);
+            });
         }
     }
 
@@ -221,12 +234,14 @@ public final class ConfigWatcher implements AutoCloseable {
         private final Path path;
         private final boolean directory;
         private final Runnable reload;
+        private final Supplier<CompletableFuture<?>> offThreadReload;
         private volatile long fingerprint;
 
-        private Target(Path path, boolean directory, Runnable reload) {
+        private Target(Path path, boolean directory, Runnable reload, Supplier<CompletableFuture<?>> offThreadReload) {
             this.path = path;
             this.directory = directory;
             this.reload = reload;
+            this.offThreadReload = offThreadReload;
         }
 
         private boolean affectedBy(Path dir, Path changed) {

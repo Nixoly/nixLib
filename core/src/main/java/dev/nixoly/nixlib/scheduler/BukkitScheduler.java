@@ -4,12 +4,14 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 public final class BukkitScheduler implements Scheduler {
 
@@ -50,64 +52,35 @@ public final class BukkitScheduler implements Scheduler {
 
     @Override
     public ScheduledTask runGlobal(Runnable task) {
-        if (isDisabled()) return CANCELLED;
-        try {
-            return new BukkitWrapper(Bukkit.getScheduler().runTask(plugin, task));
-        } catch (Throwable ignored) {
-            return CANCELLED;
-        }
+        return schedule(() -> new BukkitWrapper(Bukkit.getScheduler().runTask(plugin, task)));
     }
 
     @Override
     public ScheduledTask runGlobalLater(Runnable task, long delayTicks) {
-        if (isDisabled()) return CANCELLED;
-        try {
-            return new BukkitWrapper(Bukkit.getScheduler().runTaskLater(plugin, task, Math.max(1, delayTicks)));
-        } catch (Throwable ignored) {
-            return CANCELLED;
-        }
+        return schedule(() -> new BukkitWrapper(Bukkit.getScheduler().runTaskLater(plugin, task, Math.max(1, delayTicks))));
     }
 
     @Override
     public ScheduledTask runGlobalTimer(Runnable task, long delayTicks, long periodTicks) {
-        if (isDisabled()) return CANCELLED;
-        try {
-            return track(new BukkitWrapper(Bukkit.getScheduler().runTaskTimer(
-                    plugin, task, Math.max(1, delayTicks), Math.max(1, periodTicks))));
-        } catch (Throwable ignored) {
-            return CANCELLED;
-        }
+        return schedule(() -> track(new BukkitWrapper(Bukkit.getScheduler().runTaskTimer(
+                plugin, task, Math.max(1, delayTicks), Math.max(1, periodTicks)))));
     }
 
     @Override
     public ScheduledTask runAsync(Runnable task) {
-        if (isDisabled()) return CANCELLED;
-        try {
-            return new BukkitWrapper(Bukkit.getScheduler().runTaskAsynchronously(plugin, task));
-        } catch (Throwable ignored) {
-            return CANCELLED;
-        }
+        return schedule(() -> new BukkitWrapper(Bukkit.getScheduler().runTaskAsynchronously(plugin, task)));
     }
 
     @Override
     public ScheduledTask runAsyncLater(Runnable task, long delayTicks) {
-        if (isDisabled()) return CANCELLED;
-        try {
-            return new BukkitWrapper(Bukkit.getScheduler().runTaskLaterAsynchronously(plugin, task, Math.max(1, delayTicks)));
-        } catch (Throwable ignored) {
-            return CANCELLED;
-        }
+        return schedule(() -> new BukkitWrapper(
+                Bukkit.getScheduler().runTaskLaterAsynchronously(plugin, task, Math.max(1, delayTicks))));
     }
 
     @Override
     public ScheduledTask runAsyncTimer(Runnable task, long delayTicks, long periodTicks) {
-        if (isDisabled()) return CANCELLED;
-        try {
-            return track(new BukkitWrapper(Bukkit.getScheduler().runTaskTimerAsynchronously(
-                    plugin, task, Math.max(1, delayTicks), Math.max(1, periodTicks))));
-        } catch (Throwable ignored) {
-            return CANCELLED;
-        }
+        return schedule(() -> track(new BukkitWrapper(Bukkit.getScheduler().runTaskTimerAsynchronously(
+                plugin, task, Math.max(1, delayTicks), Math.max(1, periodTicks)))));
     }
 
     @Override
@@ -126,8 +99,17 @@ public final class BukkitScheduler implements Scheduler {
     }
 
     @Override
-    public ScheduledTask runFor(Entity entity, Runnable task) {
-        return runGlobal(task);
+    public ScheduledTask runFor(Entity entity, Runnable task, Runnable retired) {
+        if (retired == null) {
+            return runGlobal(task);
+        }
+        return runGlobal(() -> {
+            if (attached(entity)) {
+                task.run();
+            } else {
+                retired.run();
+            }
+        });
     }
 
     @Override
@@ -137,9 +119,8 @@ public final class BukkitScheduler implements Scheduler {
 
     @Override
     public ScheduledTask runForTimer(Entity entity, Consumer<ScheduledTask> task, Runnable retired, long delayTicks, long periodTicks) {
-        if (isDisabled()) return CANCELLED;
-        try {
-            BukkitTimerHandle handle = new BukkitTimerHandle();
+        BukkitTimerHandle handle = new BukkitTimerHandle();
+        ScheduledTask scheduled = schedule(() -> {
             BukkitTask bukkitTask = Bukkit.getScheduler().runTaskTimer(
                     plugin,
                     () -> {
@@ -155,22 +136,31 @@ public final class BukkitScheduler implements Scheduler {
             );
             handle.attach(bukkitTask);
             return track(handle);
-        } catch (Throwable ignored) {
-            return CANCELLED;
-        }
+        });
+        return scheduled;
     }
 
     @Override
     public void cancelAll() {
-        try {
-            if (plugin != null) Bukkit.getScheduler().cancelTasks(plugin);
-        } catch (Throwable ignored) {
+        if (plugin != null) {
+            Bukkit.getScheduler().cancelTasks(plugin);
         }
         tracked.clear();
     }
 
     int trackedCount() {
         return tracked.size();
+    }
+
+    private ScheduledTask schedule(Supplier<ScheduledTask> scheduling) {
+        if (plugin == null || !plugin.isEnabled()) {
+            return CANCELLED;
+        }
+        try {
+            return scheduling.get();
+        } catch (IllegalPluginAccessException disabledMeanwhile) {
+            return CANCELLED;
+        }
     }
 
     private BukkitWrapper track(BukkitWrapper wrapper) {
@@ -186,16 +176,8 @@ public final class BukkitScheduler implements Scheduler {
         return entity instanceof Player player ? player.isOnline() : entity.isValid();
     }
 
-    private boolean isDisabled() {
-        try {
-            return plugin == null || !plugin.isEnabled();
-        } catch (Throwable ignored) {
-            return true;
-        }
-    }
-
     private class BukkitWrapper implements ScheduledTask {
-        protected BukkitTask task;
+        protected volatile BukkitTask task;
         protected volatile boolean cancelled;
 
         BukkitWrapper(BukkitTask task) {
@@ -206,12 +188,14 @@ public final class BukkitScheduler implements Scheduler {
         public void cancel() {
             cancelled = true;
             tracked.remove(this);
-            if (task != null && !task.isCancelled()) task.cancel();
+            BukkitTask current = task;
+            if (current != null && !current.isCancelled()) current.cancel();
         }
 
         @Override
         public boolean isCancelled() {
-            return cancelled || (task != null && task.isCancelled());
+            BukkitTask current = task;
+            return cancelled || (current != null && current.isCancelled());
         }
 
         @Override
@@ -227,6 +211,9 @@ public final class BukkitScheduler implements Scheduler {
 
         void attach(BukkitTask task) {
             this.task = task;
+            if (cancelled) {
+                task.cancel();
+            }
         }
     }
 }

@@ -259,4 +259,40 @@ class JdbcDatabaseTest {
         opened.add(db);
         return db;
     }
+
+    @Test
+    void slowQueriesAreLoggedPastTheThreshold() {
+        java.util.logging.Logger logger = java.util.logging.Logger.getLogger("nixLib");
+        List<String> logged = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler handler = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord record) {
+                logged.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.addHandler(handler);
+        try {
+            HikariDatabase db = track(JdbcDatabase.builder(DatabaseType.H2)
+                    .jdbcUrl(memoryUrl())
+                    .poolName("Slow")
+                    .slowQueryThreshold(java.time.Duration.ofNanos(1))
+                    .build());
+            db.queryOne("SELECT 1", rs -> rs.getInt(1));
+            db.slowQueryThreshold(null);
+            db.queryOne("SELECT 2", rs -> rs.getInt(1));
+        } finally {
+            logger.removeHandler(handler);
+        }
+
+        assertThat(logged).anyMatch(line -> line.contains("slow query") && line.contains("SELECT 1"));
+        assertThat(logged).noneMatch(line -> line.contains("SELECT 2"));
+    }
 }

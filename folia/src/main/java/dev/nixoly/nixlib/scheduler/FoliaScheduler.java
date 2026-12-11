@@ -96,10 +96,14 @@ public final class FoliaScheduler implements Scheduler {
     }
 
     @Override
-    public ScheduledTask runFor(Entity entity, Runnable task) {
+    public ScheduledTask runFor(Entity entity, Runnable task, Runnable retired) {
         EntityScheduler es = entity.getScheduler();
-        var raw = es.run(plugin, t -> task.run(), null);
-        return raw == null ? cancelled() : new FoliaTask(raw);
+        var raw = es.run(plugin, t -> task.run(), retired);
+        if (raw == null) {
+            if (retired != null) retired.run();
+            return cancelled();
+        }
+        return new FoliaTask(raw);
     }
 
     @Override
@@ -129,14 +133,8 @@ public final class FoliaScheduler implements Scheduler {
 
     @Override
     public void cancelAll() {
-        try {
-            global.cancelTasks(plugin);
-        } catch (Throwable ignored) {
-        }
-        try {
-            async.cancelTasks(plugin);
-        } catch (Throwable ignored) {
-        }
+        global.cancelTasks(plugin);
+        async.cancelTasks(plugin);
         for (FoliaTask task : tracked) {
             task.cancel();
         }

@@ -75,7 +75,7 @@ class ConfigWatcherTest {
         write(file, "value: 7\n");
 
         assertThat(await(() -> config.value == 7)).isTrue();
-        assertThat(Files.readString(file, StandardCharsets.UTF_8)).contains("name: alpha");
+        assertThat(await(() -> read(file).contains("name: alpha"))).isTrue();
         await(() -> false, 1000);
         assertThat(reloads).hasValue(1);
     }
@@ -127,6 +127,14 @@ class ConfigWatcherTest {
             Thread.sleep(20);
         }
         return condition.getAsBoolean();
+    }
+
+    private static String read(Path file) {
+        try {
+            return Files.readString(file, StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            return "";
+        }
     }
 
     private static void write(Path file, String text) throws Exception {

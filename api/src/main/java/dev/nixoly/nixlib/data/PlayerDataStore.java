@@ -19,11 +19,15 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -48,6 +52,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     private final Duration loginTimeout;
     private final Component loginFailure;
     private final ScheduledThreadPoolExecutor worker;
+    private final ThreadPoolExecutor loaders;
     private final ScheduledFuture<?> autoFlush;
     private final Map<UUID, Entry<T>> entries = new ConcurrentHashMap<>();
     private volatile Listener listener;
@@ -66,6 +71,14 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         });
         worker.setRemoveOnCancelPolicy(true);
         worker.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        AtomicInteger loaderIds = new AtomicInteger();
+        this.loaders = new ThreadPoolExecutor(builder.loadThreads, builder.loadThreads, 30L, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(), runnable -> {
+            Thread thread = new Thread(runnable, name + "-load-" + loaderIds.incrementAndGet());
+            thread.setDaemon(true);
+            return thread;
+        });
+        loaders.allowCoreThreadTimeOut(true);
         long period = builder.flushEvery.toMillis();
         this.autoFlush = period > 0L
                 ? worker.scheduleWithFixedDelay(this::flushNow, period, period, TimeUnit.MILLISECONDS)
@@ -110,7 +123,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             if (entries.putIfAbsent(id, created) != null) {
                 continue;
             }
-            submit(() -> {
+            submit(loaders, () -> {
                 try {
                     T value = Objects.requireNonNull(loader.apply(id), "loader returned null for " + id);
                     created.value = value;
@@ -122,6 +135,19 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             }, created.future);
             return created.future;
         }
+    }
+
+    public CompletableFuture<T> edit(UUID id, Consumer<T> change) {
+        Objects.requireNonNull(change, "change");
+        boolean retained = isLoaded(id);
+        return load(id).thenApply(value -> {
+            change.accept(value);
+            markDirty(id);
+            if (!retained && (Bukkit.getServer() == null || Bukkit.getPlayer(id) == null)) {
+                unload(id);
+            }
+            return value;
+        });
     }
 
     public void markDirty(UUID id) {
@@ -151,7 +177,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             entry.released = true;
         }
         CompletableFuture<Void> done = new CompletableFuture<>();
-        submit(() -> {
+        submit(worker, () -> {
             try {
                 saveIfDirty(id, entry);
             } finally {
@@ -176,7 +202,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
 
     public CompletableFuture<Void> flush() {
         CompletableFuture<Void> done = new CompletableFuture<>();
-        submit(() -> {
+        submit(worker, () -> {
             flushNow();
             done.complete(null);
         }, done);
@@ -203,6 +229,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         if (autoFlush != null) {
             autoFlush.cancel(false);
         }
+        loaders.shutdown();
         if (worker.isShutdown()) {
             return worker.isTerminated();
         }
@@ -272,9 +299,9 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         }
     }
 
-    private void submit(Runnable task, CompletableFuture<?> onReject) {
+    private void submit(Executor executor, Runnable task, CompletableFuture<?> onReject) {
         try {
-            worker.execute(task);
+            executor.execute(task);
         } catch (RejectedExecutionException e) {
             onReject.completeExceptionally(new IllegalStateException(name + " is closed", e));
         }
@@ -339,6 +366,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         private Saver<T> saver;
         private Logger logger;
         private Duration flushEvery = Duration.ofMinutes(5);
+        private int loadThreads = 2;
         private Duration loginTimeout = Duration.ofSeconds(10);
         private Component loginFailure = Component.text("Your data could not be loaded. Please try again.");
 
@@ -361,6 +389,14 @@ public final class PlayerDataStore<T> implements AutoCloseable {
                 throw new IllegalArgumentException("period must not be negative");
             }
             this.flushEvery = period;
+            return this;
+        }
+
+        public Builder<T> loadThreads(int threads) {
+            if (threads < 1) {
+                throw new IllegalArgumentException("loadThreads must be at least 1, got " + threads);
+            }
+            this.loadThreads = threads;
             return this;
         }
 

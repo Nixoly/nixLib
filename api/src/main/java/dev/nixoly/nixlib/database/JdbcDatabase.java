@@ -27,7 +27,7 @@ public final class JdbcDatabase extends HikariDatabase {
      * {@code host}, {@code port}, {@code database}, {@code username}, {@code password},
      * {@code pool-name}, {@code jdbc-url}, a {@code pool} section ({@code maximum-size},
      * {@code minimum-idle}, {@code connection-timeout-ms}, {@code idle-timeout-ms},
-     * {@code max-lifetime-ms}) and a {@code properties} section passed to the driver.
+     * {@code max-lifetime-ms}), {@code slow-query-ms} and a {@code properties} section passed to the driver.
      *
      * <p>Keys that do not apply to the chosen type are ignored, so one config can hold both file and
      * server settings. A relative {@code file} resolves against {@code dataFolder}. Nested sections may
@@ -58,6 +58,7 @@ public final class JdbcDatabase extends HikariDatabase {
         readNumber(pool, "connection-timeout-ms", ms -> builder.connectionTimeout(Duration.ofMillis(ms)));
         readNumber(pool, "idle-timeout-ms", ms -> builder.idleTimeout(Duration.ofMillis(ms)));
         readNumber(pool, "max-lifetime-ms", ms -> builder.maxLifetime(Duration.ofMillis(ms)));
+        readNumber(section, "slow-query-ms", ms -> builder.slowQueryThreshold(Duration.ofMillis(ms)));
 
         subsection(section, "properties").forEach((key, value) -> builder.property(key, String.valueOf(value)));
         return builder;
@@ -123,6 +124,7 @@ public final class JdbcDatabase extends HikariDatabase {
         private Duration connectionTimeout;
         private Duration idleTimeout = Duration.ofMinutes(5);
         private Duration maxLifetime;
+        private Duration slowQueryThreshold;
 
         private Builder(DatabaseType type) {
             this.type = Objects.requireNonNull(type, "type");
@@ -212,6 +214,11 @@ public final class JdbcDatabase extends HikariDatabase {
             return this;
         }
 
+        public Builder slowQueryThreshold(Duration threshold) {
+            this.slowQueryThreshold = threshold;
+            return this;
+        }
+
         /** Sets a driver property, overriding the type's default. A null value drops the default. */
         public Builder property(String name, String value) {
             if (value == null) {
@@ -229,7 +236,9 @@ public final class JdbcDatabase extends HikariDatabase {
          * @throws IllegalStateException when neither a JDBC URL nor the file or database name is set
          */
         public JdbcDatabase build() {
-            return new JdbcDatabase(hikariConfig(), type);
+            JdbcDatabase database = new JdbcDatabase(hikariConfig(), type);
+            database.slowQueryThreshold(slowQueryThreshold);
+            return database;
         }
 
         HikariConfig hikariConfig() {

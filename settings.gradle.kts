@@ -7,4 +7,4 @@ pluginManagement {
 
 rootProject.name = "nixLib"
 
-include("api", "core", "folia")
+include("api", "core", "folia", "benchmarks")

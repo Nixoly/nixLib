@@ -69,4 +69,43 @@ class ConfigReloadTest {
         s.reload();
         assertThat(s.warnings()).isEmpty();
     }
+
+    @Test
+    void loadAsyncWritesDefaultsAndReadsChanges(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("async.yml");
+        Sample s = new Sample();
+
+        s.loadAsync(file).get(2, java.util.concurrent.TimeUnit.SECONDS);
+        assertThat(Files.readString(file)).contains("value: alpha");
+
+        Files.writeString(file, "config-version: 1\nvalue: gamma\ncounter: 4\n");
+        s.reloadAsync().get(2, java.util.concurrent.TimeUnit.SECONDS);
+
+        assertThat(s.value).isEqualTo("gamma");
+        assertThat(s.counter).isEqualTo(4);
+        assertThat(s.onLoadCount).isEqualTo(2);
+    }
+
+    @Test
+    void saveAsyncWritesCurrentValues(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("save.yml");
+        Sample s = new Sample();
+        s.load(file);
+        s.counter = 12;
+
+        s.saveAsync().get(2, java.util.concurrent.TimeUnit.SECONDS);
+
+        assertThat(Files.readString(file)).contains("counter: 12");
+    }
+
+    @Test
+    void brokenFileFailsTheFutureAndKeepsValues(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("broken.yml");
+        Sample s = new Sample();
+        s.load(file);
+        Files.writeString(file, "value: [unclosed\n");
+
+        assertThat(s.reloadAsync()).failsWithin(java.time.Duration.ofSeconds(2));
+        assertThat(s.value).isEqualTo("alpha");
+    }
 }

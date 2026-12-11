@@ -8,6 +8,7 @@ import dev.nixoly.nixlib.config.yaml.Nodes;
 import dev.nixoly.nixlib.config.yaml.YamlFiles;
 import dev.nixoly.nixlib.config.yaml.YamlReader;
 import dev.nixoly.nixlib.config.yaml.YamlWriter;
+import dev.nixoly.nixlib.NixLib;
 import org.yaml.snakeyaml.error.YAMLException;
 
 import java.io.IOException;
@@ -20,6 +21,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ForkJoinPool;
 
 public abstract class Config {
 
@@ -54,24 +58,81 @@ public abstract class Config {
     }
 
     public final void load(Path file) {
-        this.file = file;
-        String text;
+        String pending = apply(file, read(file));
+        if (pending != null) {
+            write(pending);
+        }
+    }
+
+    public final CompletableFuture<Void> loadAsync(Path file) {
+        return loadAsync(file, null);
+    }
+
+    final CompletableFuture<Void> loadAsync(Path file, Runnable afterApply) {
+        Executor io = ioExecutor();
+        return CompletableFuture.supplyAsync(() -> read(file), io)
+                .thenApplyAsync(loaded -> {
+                    String pending = apply(file, loaded);
+                    if (afterApply != null) {
+                        afterApply.run();
+                    }
+                    return pending;
+                }, applyExecutor())
+                .thenAcceptAsync(pending -> {
+                    if (pending != null) {
+                        write(pending);
+                    }
+                }, io);
+    }
+
+    public final CompletableFuture<Void> reloadAsync() {
+        if (file == null) {
+            return CompletableFuture.failedFuture(new ConfigException("no file bound; call load(path) first"));
+        }
+        return loadAsync(file);
+    }
+
+    public final CompletableFuture<Void> saveAsync() {
+        if (file == null) {
+            return CompletableFuture.failedFuture(new ConfigException("no file bound; call load(path) first"));
+        }
+        String text = dump();
+        return CompletableFuture.runAsync(() -> write(text), ioExecutor());
+    }
+
+    private static Loaded read(Path file) {
         try {
             if (!Files.exists(file)) {
-                save();
-                warnings.clear();
-                onLoad();
-                return;
+                return new Loaded(null, null);
             }
-            text = Files.readString(file, StandardCharsets.UTF_8);
+            String text = Files.readString(file, StandardCharsets.UTF_8);
+            return new Loaded(text, parse(file.toString(), new StringReader(text)));
         } catch (IOException e) {
             throw new ConfigException("failed to load " + file, e);
         }
-        applyData(parse(file.toString(), new StringReader(text)));
-        String dumped = dump();
-        if (!YamlFiles.sameContent(dumped, text)) {
-            write(dumped);
+    }
+
+    private String apply(Path file, Loaded loaded) {
+        this.file = file;
+        if (loaded.text() == null) {
+            warnings.clear();
+            onLoad();
+            return dump();
         }
+        applyData(loaded.data());
+        String dumped = dump();
+        return YamlFiles.sameContent(dumped, loaded.text()) ? null : dumped;
+    }
+
+    private static Executor ioExecutor() {
+        return NixLib.isBootstrapped() ? NixLib.get().io() : ForkJoinPool.commonPool();
+    }
+
+    private static Executor applyExecutor() {
+        return NixLib.isBootstrapped() ? NixLib.get().scheduler().globalExecutor() : Runnable::run;
+    }
+
+    private record Loaded(String text, Map<String, Object> data) {
     }
 
     public final void loadFromString(String text) {

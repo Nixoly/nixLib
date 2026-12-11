@@ -1,9 +1,11 @@
 package dev.nixoly.nixlib.scheduler;
 
+import dev.nixoly.nixlib.world.WorldThreadAccess;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
 import org.bukkit.plugin.Plugin;
 
+import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
 public interface Scheduler {
@@ -28,7 +30,11 @@ public interface Scheduler {
 
     ScheduledTask runAtTimer(Location location, Runnable task, long delayTicks, long periodTicks);
 
-    ScheduledTask runFor(Entity entity, Runnable task);
+    default ScheduledTask runFor(Entity entity, Runnable task) {
+        return runFor(entity, task, null);
+    }
+
+    ScheduledTask runFor(Entity entity, Runnable task, Runnable retired);
 
     ScheduledTask runForLater(Entity entity, Runnable task, long delayTicks);
 
@@ -41,4 +47,24 @@ public interface Scheduler {
     void cancelAll();
 
     boolean isRegionThreaded();
+
+    default Executor globalExecutor() {
+        return this::runGlobal;
+    }
+
+    default Executor regionExecutor(Location location) {
+        return task -> runAt(location, task);
+    }
+
+    default Executor entityExecutor(Entity entity) {
+        return task -> runFor(entity, task);
+    }
+
+    default boolean owns(Entity entity) {
+        return WorldThreadAccess.canReadBlocks(entity);
+    }
+
+    default boolean owns(Location location) {
+        return WorldThreadAccess.canReadBlocks(location);
+    }
 }

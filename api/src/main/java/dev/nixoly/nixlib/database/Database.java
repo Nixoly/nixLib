@@ -1,5 +1,8 @@
 package dev.nixoly.nixlib.database;
 
+import dev.nixoly.nixlib.NixLib;
+import dev.nixoly.nixlib.concurrent.ThreadGuard;
+
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -11,6 +14,8 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -32,6 +37,7 @@ public interface Database extends AutoCloseable {
      * from the table's first column.
      */
     default long insert(String sql, Object... params) {
+        ThreadGuard.blocking("Database.insert");
         try (Connection c = borrow(); PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             Statements.bind(ps, params);
             ps.executeUpdate();
@@ -53,6 +59,7 @@ public interface Database extends AutoCloseable {
      * {@link Statement#SUCCESS_NO_INFO} instead of per-row counts.
      */
     default int[] batch(String sql, List<Object[]> rows) {
+        ThreadGuard.blocking("Database.batch");
         if (rows.isEmpty()) {
             return new int[0];
         }
@@ -73,6 +80,7 @@ public interface Database extends AutoCloseable {
      * {@code work} are rethrown unchanged after the rollback.
      */
     default <T> T transaction(TransactionCallback<T> work) {
+        ThreadGuard.blocking("Database.transaction");
         return inTransaction("transaction failed", work);
     }
 
@@ -104,31 +112,35 @@ public interface Database extends AutoCloseable {
 
     /** Runs a multi-statement unit on this database's asynchronous execution path. */
     default CompletableFuture<Void> runAsync(Runnable task) {
-        return CompletableFuture.runAsync(task);
+        return CompletableFuture.runAsync(task, executor());
     }
 
     /** Asynchronous counterpart of {@link #queryOne(String, RowMapper, Object...)}. */
     default <T> CompletableFuture<Optional<T>> queryOneAsync(
             String sql, RowMapper<T> mapper, Object... params) {
-        return CompletableFuture.supplyAsync(() -> queryOne(sql, mapper, params));
+        return CompletableFuture.supplyAsync(() -> queryOne(sql, mapper, params), executor());
     }
 
     <T> CompletableFuture<List<T>> queryManyAsync(String sql, RowMapper<T> mapper, Object... params);
 
     default CompletableFuture<Integer> updateAsync(String sql, Object... params) {
-        return CompletableFuture.supplyAsync(() -> update(sql, params));
+        return CompletableFuture.supplyAsync(() -> update(sql, params), executor());
     }
 
     default CompletableFuture<Long> insertAsync(String sql, Object... params) {
-        return CompletableFuture.supplyAsync(() -> insert(sql, params));
+        return CompletableFuture.supplyAsync(() -> insert(sql, params), executor());
     }
 
     default CompletableFuture<int[]> batchAsync(String sql, List<Object[]> rows) {
-        return CompletableFuture.supplyAsync(() -> batch(sql, rows));
+        return CompletableFuture.supplyAsync(() -> batch(sql, rows), executor());
     }
 
     default <T> CompletableFuture<T> transactionAsync(TransactionCallback<T> work) {
-        return CompletableFuture.supplyAsync(() -> transaction(work));
+        return CompletableFuture.supplyAsync(() -> transaction(work), executor());
+    }
+
+    default Executor executor() {
+        return NixLib.isBootstrapped() ? NixLib.get().io() : ForkJoinPool.commonPool();
     }
 
     String dialect();

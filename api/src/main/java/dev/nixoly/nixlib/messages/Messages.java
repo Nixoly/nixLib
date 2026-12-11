@@ -1,5 +1,6 @@
 package dev.nixoly.nixlib.messages;
 
+import dev.nixoly.nixlib.NixLib;
 import dev.nixoly.nixlib.config.ConfigException;
 import dev.nixoly.nixlib.config.template.SyncOptions;
 import dev.nixoly.nixlib.config.template.TemplateSync;
@@ -29,7 +30,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ForkJoinPool;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -96,6 +100,11 @@ public final class Messages {
 
     public Set<String> locales() {
         return locales.keySet();
+    }
+
+    public CompletableFuture<Void> reloadAsync() {
+        Executor io = NixLib.isBootstrapped() ? NixLib.get().io() : ForkJoinPool.commonPool();
+        return CompletableFuture.runAsync(this::reload, io);
     }
 
     public void reload() {

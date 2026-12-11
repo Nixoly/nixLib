@@ -214,4 +214,61 @@ class PlayerDataStoreTest {
         assertThat(store.modify(UUID.randomUUID(), v -> v[0] = 1)).isFalse();
         assertThat(store.get(UUID.randomUUID())).isNull();
     }
+
+    @Test
+    void editLoadsOfflineValueSavesAndReleasesIt() throws Exception {
+        store = newStore(Duration.ZERO);
+        UUID id = UUID.randomUUID();
+        disk.put(id, 4);
+
+        store.edit(id, value -> value[0] += 10).get(2, TimeUnit.SECONDS);
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (store.isLoaded(id) && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(store.isLoaded(id)).isFalse();
+        assertThat(disk).containsEntry(id, 14);
+    }
+
+    @Test
+    void editKeepsAlreadyLoadedValueInMemory() throws Exception {
+        store = newStore(Duration.ZERO);
+        UUID id = UUID.randomUUID();
+        store.load(id).get(2, TimeUnit.SECONDS);
+
+        store.edit(id, value -> value[0] = 3).get(2, TimeUnit.SECONDS);
+
+        assertThat(store.isLoaded(id)).isTrue();
+        assertThat(store.get(id)).containsExactly(3);
+    }
+
+    @Test
+    void slowLoadDoesNotBlockOtherPlayers() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        UUID slow = UUID.randomUUID();
+        store = PlayerDataStore.<int[]>builder("parallel")
+                .loader(id -> {
+                    if (id.equals(slow)) {
+                        try {
+                            release.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    return new int[]{1};
+                })
+                .saver((id, value) -> {
+                })
+                .loadThreads(2)
+                .flushEvery(Duration.ZERO)
+                .logger(QUIET)
+                .build();
+
+        store.load(slow);
+        int[] fast = store.load(UUID.randomUUID()).get(2, TimeUnit.SECONDS);
+        release.countDown();
+
+        assertThat(fast).containsExactly(1);
+    }
 }

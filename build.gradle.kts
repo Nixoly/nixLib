@@ -20,8 +20,9 @@ allprojects {
     }
 }
 
+val publishedModules = setOf("api", "core", "folia")
+
 subprojects {
-    apply(plugin = "maven-publish")
     apply(plugin = "java")
     apply(plugin = "java-library")
 
@@ -56,7 +57,12 @@ subprojects {
         }
     }
 
-    publishing {
+    if (name !in publishedModules) {
+        return@subprojects
+    }
+
+    apply(plugin = "maven-publish")
+    configure<PublishingExtension> {
         repositories {
             mavenLocal()
             val githubToken = System.getenv("GITHUB_TOKEN")
