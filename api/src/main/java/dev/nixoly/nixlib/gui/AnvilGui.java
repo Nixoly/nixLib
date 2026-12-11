@@ -152,7 +152,7 @@ public final class AnvilGui {
             inventory.setItem(0, null);
             inventory.setItem(1, null);
             inventory.setItem(RESULT_SLOT, null);
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
         }
     }
 
@@ -170,14 +170,14 @@ public final class AnvilGui {
         }
         try {
             inventory.setRepairCost(0);
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
         }
     }
 
     private void scheduleApply(Player player) {
         try {
             NixLib.get().scheduler().runForLater(player, this::applyItems, 1L);
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
         }
     }
 
@@ -194,7 +194,7 @@ public final class AnvilGui {
     private static void applyTitle(InventoryView view, String title) {
         try {
             InventoryViews.setTitle(view, title);
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
         }
     }
 }

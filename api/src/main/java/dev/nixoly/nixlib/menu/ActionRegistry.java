@@ -1,5 +1,6 @@
 package dev.nixoly.nixlib.menu;
 
+import dev.nixoly.nixlib.utils.Warnings;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 

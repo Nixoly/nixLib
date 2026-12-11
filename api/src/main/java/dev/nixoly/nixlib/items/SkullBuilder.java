@@ -1,5 +1,6 @@
 package dev.nixoly.nixlib.items;
 
+import dev.nixoly.nixlib.collection.ExpiringCache;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
@@ -10,7 +11,9 @@ import org.bukkit.profile.PlayerProfile;
 import org.bukkit.profile.PlayerTextures;
 
 import java.lang.reflect.Field;
+import java.net.MalformedURLException;
 import java.net.URI;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.UUID;
 
@@ -18,6 +21,10 @@ public final class SkullBuilder {
 
     private static final String TEXTURE_URL_PREFIX = "http://textures.minecraft.net/texture/";
     private static final boolean PROFILE_API = hasProfileApi();
+    private static final ExpiringCache<String, PlayerProfile> PROFILES = ExpiringCache.builder()
+            .maxSize(512)
+            .expireAfterAccess(Duration.ofMinutes(30))
+            .build();
 
     private final ItemStack skull;
 
@@ -150,24 +157,34 @@ public final class SkullBuilder {
     }
 
     private boolean applyProfile(SkullMeta meta, URI textureUri) {
-        if (textureUri == null) return false;
+        if (textureUri == null || !PROFILE_API) return false;
+        PlayerProfile profile = PROFILES.computeIfAbsent(textureUri.toString(), url -> texturedProfile(textureUri));
+        if (profile == null) return false;
+        meta.setOwnerProfile(profile);
+        return true;
+    }
+
+    private static PlayerProfile texturedProfile(URI textureUri) {
         try {
-            PlayerProfile profile = Bukkit.createPlayerProfile(UUID.randomUUID(), "nixlib");
+            PlayerProfile profile = Bukkit.createPlayerProfile(stableId(textureUri.toString()), "nixlib");
             PlayerTextures textures = profile.getTextures();
             textures.setSkin(textureUri.toURL());
             profile.setTextures(textures);
-            meta.setOwnerProfile(profile);
-            return true;
-        } catch (Throwable ignored) {
-            return false;
+            return profile;
+        } catch (MalformedURLException | IllegalArgumentException e) {
+            return null;
         }
+    }
+
+    static UUID stableId(String texture) {
+        return UUID.nameUUIDFromBytes(("nixlib-skull:" + texture).getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
     private void applyLegacyTexture(SkullMeta meta, String base64) {
         try {
             Class<?> profileClass = Class.forName("com.mojang.authlib.GameProfile");
             Object profile = profileClass.getConstructor(UUID.class, String.class)
-                    .newInstance(UUID.randomUUID(), "nixlib");
+                    .newInstance(stableId(base64), "nixlib");
             Object propertyMap = profileClass.getMethod("getProperties").invoke(profile);
             Class<?> propClass = Class.forName("com.mojang.authlib.properties.Property");
             Object property = propClass.getConstructor(String.class, String.class)

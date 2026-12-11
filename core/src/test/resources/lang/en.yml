@@ -7,3 +7,10 @@ help:
   - "&e/home &7- teleport home"
 disabled: ""
 only-english: "English only"
+reward:
+  - "[title] &6Level up"
+  - "[subtitle] &eYou reached {level}"
+  - "[actionbar] &a+{level}"
+  - "[sound] entity.player.levelup 1 2"
+  - "&7Keep going"
+balance: "&7Balance: &e%balance% {unit}"

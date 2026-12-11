@@ -1,10 +1,13 @@
 package dev.nixoly.nixlib.gui;
 
+import dev.nixoly.nixlib.utils.ColorUtils;
+import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 public class PagedGui extends Gui {
@@ -21,8 +24,13 @@ public class PagedGui extends Gui {
     private GuiItem nextButton;
     private GuiItem previousFiller;
     private GuiItem nextFiller;
+    private BiConsumer<PagedGui, Integer> pageChange;
 
     public PagedGui(String title, int rows) {
+        this(ColorUtils.translate(title), rows);
+    }
+
+    public PagedGui(Component title, int rows) {
         super(title, rows);
         int inner = Math.max(0, rows - 2);
         this.contentSlots = new int[inner * 7];
@@ -64,6 +72,32 @@ public class PagedGui extends Gui {
         return this;
     }
 
+    public PagedGui addEntry(GuiItem item) {
+        entries.add(item);
+        return this;
+    }
+
+    public PagedGui entries(List<GuiItem> replacement) {
+        entries.clear();
+        entries.addAll(replacement);
+        return this;
+    }
+
+    public PagedGui clearEntries() {
+        entries.clear();
+        return this;
+    }
+
+    public PagedGui onPageChange(BiConsumer<PagedGui, Integer> handler) {
+        this.pageChange = handler;
+        return this;
+    }
+
+    public void refresh() {
+        page = Math.max(0, Math.min(page, totalPages() - 1));
+        render();
+    }
+
     public PagedGui entryWindow(int firstEntry, int totalEntries) {
         if (firstEntry < 0 || totalEntries < firstEntry) {
             throw new IllegalArgumentException("entry window must fit inside total entries");
@@ -96,6 +130,9 @@ public class PagedGui extends Gui {
         if (target == this.page) return;
         this.page = target;
         render();
+        if (pageChange != null) {
+            pageChange.accept(this, target);
+        }
     }
 
     public void nextPage() { goTo(page + 1); }

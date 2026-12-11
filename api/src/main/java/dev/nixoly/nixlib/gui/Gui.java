@@ -1,8 +1,12 @@
 package dev.nixoly.nixlib.gui;
 
+import dev.nixoly.nixlib.items.InventoryUtils;
+import dev.nixoly.nixlib.utils.ColorUtils;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
@@ -13,7 +17,12 @@ import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -22,10 +31,15 @@ public class Gui implements InventoryHolder {
     private static final long DEFAULT_CLICK_COOLDOWN_NANOS = Duration.ofMillis(150).toNanos();
     private static final boolean SNAPSHOT_FREE_HOLDER = hasSnapshotFreeHolder();
 
-    private final String title;
+    private static final Set<InventoryType> SUPPORTED = EnumSet.of(
+            InventoryType.CHEST, InventoryType.HOPPER, InventoryType.DISPENSER, InventoryType.DROPPER);
+
+    private final Component title;
     private final int rows;
     private final GuiItem[] items;
     private final Inventory inventory;
+    private final BitSet editable = new BitSet();
+    private boolean returnEditableOnClose;
 
     private boolean cancelByDefault = true;
     private long clickCooldownNanos = DEFAULT_CLICK_COOLDOWN_NANOS;
@@ -35,13 +49,33 @@ public class Gui implements InventoryHolder {
     private Consumer<Player> backHandler;
 
     public Gui(String title, int rows) {
+        this(ColorUtils.translate(title), rows);
+    }
+
+    public Gui(Component title, int rows) {
         if (rows < 1 || rows > 6) {
             throw new IllegalArgumentException("rows must be between 1 and 6, got " + rows);
         }
-        this.title = title;
+        this.title = title == null ? Component.empty() : title;
         this.rows = rows;
         this.items = new GuiItem[rows * 9];
-        this.inventory = Bukkit.createInventory(this, rows * 9, title);
+        this.inventory = Bukkit.createInventory(this, rows * 9, this.title);
+    }
+
+    public Gui(Component title, InventoryType type) {
+        if (!SUPPORTED.contains(type)) {
+            throw new IllegalArgumentException("menus can be " + SUPPORTED + ", not " + type);
+        }
+        this.title = title == null ? Component.empty() : title;
+        if (type == InventoryType.CHEST) {
+            this.rows = 3;
+            this.items = new GuiItem[27];
+            this.inventory = Bukkit.createInventory(this, 27, this.title);
+        } else {
+            this.inventory = Bukkit.createInventory(this, type, this.title);
+            this.items = new GuiItem[inventory.getSize()];
+            this.rows = (items.length + 8) / 9;
+        }
     }
 
     /**
@@ -49,7 +83,7 @@ public class Gui implements InventoryHolder {
      * never copies a block state, so it is cheap to call for every chest click on the server.
      */
     public static Gui from(Inventory inventory) {
-        if (inventory == null || inventory.getType() != InventoryType.CHEST) {
+        if (inventory == null || !SUPPORTED.contains(inventory.getType())) {
             return null;
         }
         InventoryHolder holder = SNAPSHOT_FREE_HOLDER ? inventory.getHolder(false) : inventory.getHolder();
@@ -69,7 +103,7 @@ public class Gui implements InventoryHolder {
         return rows;
     }
 
-    public String title() {
+    public Component title() {
         return title;
     }
 
@@ -101,6 +135,9 @@ public class Gui implements InventoryHolder {
     }
 
     public Gui border(ItemStack stack) {
+        if (inventory.getType() != InventoryType.CHEST) {
+            throw new IllegalStateException("border needs a chest menu");
+        }
         GuiItem edge = GuiItem.of(stack);
         int lastRow = items.length - 9;
         for (int i = 0; i < 9; i++) {
@@ -125,6 +162,34 @@ public class Gui implements InventoryHolder {
         Arrays.fill(items, null);
         inventory.clear();
         return this;
+    }
+
+    public Gui editableSlots(int... slots) {
+        for (int slot : slots) {
+            ensureSlot(slot);
+            editable.set(slot);
+        }
+        return this;
+    }
+
+    public Gui returnEditableItemsOnClose(boolean enabled) {
+        this.returnEditableOnClose = enabled;
+        return this;
+    }
+
+    public List<ItemStack> editableContents() {
+        List<ItemStack> out = new ArrayList<>();
+        for (int slot = editable.nextSetBit(0); slot >= 0; slot = editable.nextSetBit(slot + 1)) {
+            ItemStack stack = inventory.getItem(slot);
+            if (stack != null && !stack.getType().isAir()) {
+                out.add(stack);
+            }
+        }
+        return out;
+    }
+
+    public boolean isEditable(int slot) {
+        return slot >= 0 && editable.get(slot);
     }
 
     public Gui cancelByDefault(boolean cancel) {
@@ -214,11 +279,22 @@ public class Gui implements InventoryHolder {
     }
 
     void cancelClick(InventoryClickEvent event) {
-        if (cancelByDefault) event.setCancelled(true);
+        if (!cancelByDefault) return;
+        if (!editable.isEmpty() && !event.isShiftClick() && event.getAction() != InventoryAction.COLLECT_TO_CURSOR) {
+            int slot = event.getRawSlot();
+            if (slot >= items.length || (slot >= 0 && editable.get(slot))) return;
+        }
+        event.setCancelled(true);
     }
 
     void handleDrag(InventoryDragEvent event) {
-        if (cancelByDefault) event.setCancelled(true);
+        if (!cancelByDefault) return;
+        for (int slot : event.getRawSlots()) {
+            if (slot < items.length && !editable.get(slot)) {
+                event.setCancelled(true);
+                return;
+            }
+        }
     }
 
     void handleOpen(InventoryOpenEvent event) {
@@ -227,6 +303,15 @@ public class Gui implements InventoryHolder {
 
     void handleClose(InventoryCloseEvent event) {
         if (closeHandler != null) closeHandler.accept(event);
+        if (returnEditableOnClose && event.getPlayer() instanceof Player player && inventory.getViewers().size() <= 1) {
+            List<ItemStack> left = editableContents();
+            for (int slot = editable.nextSetBit(0); slot >= 0; slot = editable.nextSetBit(slot + 1)) {
+                inventory.setItem(slot, null);
+            }
+            if (!left.isEmpty()) {
+                InventoryUtils.giveOrDrop(player, left);
+            }
+        }
     }
 
     public boolean isViewing(HumanEntity entity) {

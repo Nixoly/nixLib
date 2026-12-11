@@ -20,6 +20,7 @@ public final class Sidebar {
 
     public static final int MAX_LINES = 15;
 
+    private static final String OBJECTIVE = "nixlib_sidebar";
     private static final String[] ENTRIES = new String[MAX_LINES];
     private static final Map<UUID, Sidebar> ACTIVE = new ConcurrentHashMap<>();
 
@@ -34,35 +35,50 @@ public final class Sidebar {
     private final Objective objective;
     private final Team[] teams = new Team[MAX_LINES];
     private final Component[] lines = new Component[MAX_LINES];
+    private final boolean shared;
     private Component title;
     private int size;
     private boolean closed;
 
-    private Sidebar(Player player, Component title, boolean supported) {
+    private Sidebar(Player player, Component title, boolean supported, boolean reuse) {
         this.playerId = player.getUniqueId();
         this.title = title;
         if (!supported) {
             this.board = null;
             this.objective = null;
+            this.shared = false;
             return;
         }
-        this.board = Bukkit.getScoreboardManager().getNewScoreboard();
-        this.objective = board.registerNewObjective("nixlib_sidebar", "dummy", title);
+        Scoreboard current = player.getScoreboard();
+        this.shared = reuse && current != Bukkit.getScoreboardManager().getMainScoreboard();
+        this.board = shared ? current : Bukkit.getScoreboardManager().getNewScoreboard();
+        Objective stale = board.getObjective(OBJECTIVE);
+        if (stale != null) {
+            stale.unregister();
+        }
+        this.objective = board.registerNewObjective(OBJECTIVE, "dummy", title);
         objective.setDisplaySlot(DisplaySlot.SIDEBAR);
         if (NixLib.isBootstrapped() && NixLib.get().capabilities().supportsBlankScoreNumbers()) {
             objective.numberFormat(NumberFormat.blank());
         }
-        player.setScoreboard(board);
+        if (!shared) {
+            player.setScoreboard(board);
+        }
     }
 
     public static Sidebar show(Player player, Component title) {
+        return show(player, title, false);
+    }
+
+    public static Sidebar show(Player player, Component title, boolean reuseScoreboard) {
         Objects.requireNonNull(title, "title");
         boolean supported = !NixLib.isBootstrapped() || NixLib.get().capabilities().supportsCustomScoreboards();
-        Sidebar sidebar = new Sidebar(player, title, supported);
-        Sidebar previous = ACTIVE.put(player.getUniqueId(), sidebar);
+        Sidebar previous = ACTIVE.remove(player.getUniqueId());
         if (previous != null) {
-            previous.closed = true;
+            previous.close();
         }
+        Sidebar sidebar = new Sidebar(player, title, supported, reuseScoreboard);
+        ACTIVE.put(player.getUniqueId(), sidebar);
         return sidebar;
     }
 
@@ -75,6 +91,10 @@ public final class Sidebar {
         if (sidebar != null) {
             sidebar.closed = true;
         }
+    }
+
+    public boolean isShared() {
+        return shared;
     }
 
     public boolean isDisplayed() {
@@ -147,6 +167,15 @@ public final class Sidebar {
         if (board == null) {
             return;
         }
+        if (shared) {
+            objective.unregister();
+            for (Team team : teams) {
+                if (team != null) {
+                    team.unregister();
+                }
+            }
+            return;
+        }
         Player player = Bukkit.getPlayer(playerId);
         if (player != null && player.getScoreboard() == board) {
             player.setScoreboard(Bukkit.getScoreboardManager().getMainScoreboard());
@@ -185,7 +214,11 @@ public final class Sidebar {
     private Team team(int index) {
         Team team = teams[index];
         if (team == null) {
-            team = board.registerNewTeam("nixlib_line_" + index);
+            String name = "nixlib_line_" + index;
+            team = board.getTeam(name);
+            if (team == null) {
+                team = board.registerNewTeam(name);
+            }
             team.addEntry(ENTRIES[index]);
             teams[index] = team;
         }

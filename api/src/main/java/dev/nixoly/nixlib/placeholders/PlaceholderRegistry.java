@@ -5,18 +5,19 @@ import org.bukkit.OfflinePlayer;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public final class PlaceholderRegistry {
-
-    private static final Pattern TOKEN = Pattern.compile("%([a-zA-Z0-9_\\-]+)(?::([^%]+))?%");
 
     private final Map<String, Placeholder> handlers = new ConcurrentHashMap<>();
 
     public PlaceholderRegistry register(String key, Placeholder handler) {
         if (key == null || key.isBlank()) {
             throw new IllegalArgumentException("placeholder key cannot be blank");
+        }
+        for (int i = 0; i < key.length(); i++) {
+            if (!isKeyChar(key.charAt(i))) {
+                throw new IllegalArgumentException("placeholder key may only use letters, digits, '_' and '-': " + key);
+            }
         }
         handlers.put(key.toLowerCase(Locale.ROOT), handler);
         return this;
@@ -32,26 +33,78 @@ public final class PlaceholderRegistry {
     }
 
     public String apply(OfflinePlayer player, String input) {
-        if (input == null || input.indexOf('%') < 0) return input;
-        Matcher m = TOKEN.matcher(input);
-        StringBuilder out = new StringBuilder(input.length());
-        int cursor = 0;
-        while (m.find()) {
-            out.append(input, cursor, m.start());
-            Placeholder handler = handlers.get(m.group(1).toLowerCase(Locale.ROOT));
-            if (handler == null) {
-                out.append(m.group());
-            } else {
-                String resolved = handler.resolve(player, m.group(2));
-                out.append(resolved == null ? "" : resolved);
+        if (input == null || handlers.isEmpty()) return input;
+        int open = input.indexOf('%');
+        if (open < 0) return input;
+        StringBuilder out = null;
+        int copied = 0;
+        int length = input.length();
+        while (open >= 0 && open < length - 1) {
+            int keyEnd = open + 1;
+            while (keyEnd < length && isKeyChar(input.charAt(keyEnd))) {
+                keyEnd++;
             }
-            cursor = m.end();
+            if (keyEnd == open + 1 || keyEnd >= length) {
+                open = input.indexOf('%', open + 1);
+                continue;
+            }
+            char after = input.charAt(keyEnd);
+            int close;
+            String argument = null;
+            if (after == '%') {
+                close = keyEnd;
+            } else if (after == ':') {
+                close = input.indexOf('%', keyEnd + 1);
+                if (close < 0) {
+                    break;
+                }
+                if (close == keyEnd + 1) {
+                    open = input.indexOf('%', open + 1);
+                    continue;
+                }
+                argument = input.substring(keyEnd + 1, close);
+            } else {
+                open = input.indexOf('%', open + 1);
+                continue;
+            }
+            Placeholder handler = lookup(input.substring(open + 1, keyEnd));
+            if (handler == null) {
+                open = input.indexOf('%', close + 1);
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(length + 16);
+            }
+            String resolved = handler.resolve(player, argument);
+            out.append(input, copied, open).append(resolved == null ? "" : resolved);
+            copied = close + 1;
+            open = input.indexOf('%', copied);
         }
-        out.append(input, cursor, input.length());
-        return out.toString();
+        if (out == null) {
+            return input;
+        }
+        return out.append(input, copied, length).toString();
     }
 
     public int size() {
         return handlers.size();
+    }
+
+    private Placeholder lookup(String key) {
+        Placeholder handler = handlers.get(key);
+        if (handler != null) {
+            return handler;
+        }
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                return handlers.get(key.toLowerCase(Locale.ROOT));
+            }
+        }
+        return null;
+    }
+
+    private static boolean isKeyChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
     }
 }

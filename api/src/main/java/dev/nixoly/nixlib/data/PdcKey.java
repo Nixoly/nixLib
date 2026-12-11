@@ -116,8 +116,19 @@ public final class PdcKey<T> {
         holder.getPersistentDataContainer().remove(key);
     }
 
+    @SuppressWarnings("unchecked")
     public T get(ItemStack item) {
-        if (item == null || !item.hasItemMeta()) {
+        if (item == null || item.getType().isAir()) {
+            return null;
+        }
+        if (ItemDataView.available()) {
+            try {
+                return (T) ItemDataView.get(item, key, type);
+            } catch (IllegalArgumentException wrongType) {
+                return null;
+            }
+        }
+        if (!item.hasItemMeta()) {
             return null;
         }
         return get(item.getItemMeta().getPersistentDataContainer());
@@ -129,7 +140,13 @@ public final class PdcKey<T> {
     }
 
     public boolean has(ItemStack item) {
-        return item != null && item.hasItemMeta() && has(item.getItemMeta().getPersistentDataContainer());
+        if (item == null || item.getType().isAir()) {
+            return false;
+        }
+        if (ItemDataView.available()) {
+            return ItemDataView.has(item, key, type);
+        }
+        return item.hasItemMeta() && has(item.getItemMeta().getPersistentDataContainer());
     }
 
     public boolean set(ItemStack item, T value) {

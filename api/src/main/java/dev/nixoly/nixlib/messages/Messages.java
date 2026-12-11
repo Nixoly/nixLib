@@ -7,11 +7,13 @@ import dev.nixoly.nixlib.config.template.TemplateSync;
 import dev.nixoly.nixlib.config.yaml.YamlReader;
 import dev.nixoly.nixlib.utils.ColorUtils;
 import dev.nixoly.nixlib.utils.ResourceFiles;
+import dev.nixoly.nixlib.utils.SoundUtils;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.ComponentLike;
 import net.kyori.adventure.text.JoinConfiguration;
 import net.kyori.adventure.text.minimessage.tag.Tag;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
+import net.kyori.adventure.title.Title;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
@@ -34,6 +36,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
+import java.util.function.BiFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -48,12 +51,14 @@ public final class Messages {
     private final String folder;
     private final String defaultLocale;
     private final Set<String> reportedMissing = ConcurrentHashMap.newKeySet();
+    private final BiFunction<CommandSender, String, String> placeholders;
     private volatile Map<String, Map<String, Entry>> locales = Map.of();
 
     private Messages(Builder builder) {
         this.plugin = builder.plugin;
         this.folder = builder.folder;
         this.defaultLocale = builder.defaultLocale;
+        this.placeholders = builder.placeholders;
     }
 
     public static Builder builder(Plugin plugin) {
@@ -70,8 +75,20 @@ public final class Messages {
             return;
         }
         Map<String, Object> values = values(pairs);
+        Component title = null;
+        Component subtitle = null;
         for (Line line : entry.lines) {
-            target.sendMessage(line.render(values));
+            switch (line.kind) {
+                case CHAT -> target.sendMessage(render(target, line, values));
+                case ACTION_BAR -> target.sendActionBar(render(target, line, values));
+                case TITLE -> title = render(target, line, values);
+                case SUBTITLE -> subtitle = render(target, line, values);
+                case SOUND -> playSound(target, line.template);
+            }
+        }
+        if (title != null || subtitle != null) {
+            target.showTitle(Title.title(title == null ? Component.empty() : title,
+                    subtitle == null ? Component.empty() : subtitle));
         }
     }
 
@@ -88,7 +105,9 @@ public final class Messages {
         Map<String, Object> values = values(pairs);
         List<Component> out = new ArrayList<>(entry.lines.size());
         for (Line line : entry.lines) {
-            out.add(line.render(values));
+            if (line.kind != Kind.SOUND) {
+                out.add(render(target, line, values));
+            }
         }
         return out;
     }
@@ -147,6 +166,35 @@ public final class Messages {
         }
         locales = Map.copyOf(loaded);
         reportedMissing.clear();
+    }
+
+    private Component render(CommandSender target, Line line, Map<String, Object> values) {
+        BiFunction<CommandSender, String, String> resolver = placeholders;
+        if (resolver == null || line.template.indexOf('%') < 0) {
+            return line.render(values);
+        }
+        String resolved = resolver.apply(target, line.template);
+        return line.hasArgs
+                ? ColorUtils.miniMessage(ColorUtils.convertLegacy(resolved), Line.arguments(values))
+                : ColorUtils.translate(resolved);
+    }
+
+    private static void playSound(CommandSender target, String spec) {
+        if (!(target instanceof Player player) || spec.isBlank()) {
+            return;
+        }
+        String[] parts = spec.trim().split("[\\s:]+");
+        float volume = parts.length > 1 ? parseFloat(parts[1], 1F) : 1F;
+        float pitch = parts.length > 2 ? parseFloat(parts[2], 1F) : 1F;
+        SoundUtils.playSound(player, parts[0], volume, pitch);
+    }
+
+    private static float parseFloat(String raw, float fallback) {
+        try {
+            return Float.parseFloat(raw);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
     }
 
     private Entry find(CommandSender target, String key) {
@@ -265,9 +313,41 @@ public final class Messages {
         }
     }
 
-    private record Line(String template, boolean hasArgs) {
+    private enum Kind {
+        CHAT("[chat]"),
+        ACTION_BAR("[actionbar]"),
+        TITLE("[title]"),
+        SUBTITLE("[subtitle]"),
+        SOUND("[sound]");
 
-        static Line of(String text, String prefix) {
+        private final String tag;
+
+        Kind(String tag) {
+            this.tag = tag;
+        }
+
+        static Kind of(String text) {
+            if (text.isEmpty() || text.charAt(0) != '[') {
+                return CHAT;
+            }
+            for (Kind kind : values()) {
+                if (text.regionMatches(true, 0, kind.tag, 0, kind.tag.length())) {
+                    return kind;
+                }
+            }
+            return CHAT;
+        }
+    }
+
+    private record Line(Kind kind, String template, String miniTemplate, boolean hasArgs) {
+
+        static Line of(String raw, String prefix) {
+            Kind kind = Kind.of(raw);
+            boolean tagged = kind != Kind.CHAT || raw.regionMatches(true, 0, Kind.CHAT.tag, 0, Kind.CHAT.tag.length());
+            String text = tagged ? raw.substring(kind.tag.length()).stripLeading() : raw;
+            if (kind == Kind.SOUND) {
+                return new Line(kind, text, null, false);
+            }
             Matcher m = PLACEHOLDER.matcher(text);
             StringBuilder out = new StringBuilder(text.length() + 16);
             boolean args = false;
@@ -283,14 +363,19 @@ public final class Messages {
                 m.appendReplacement(out, Matcher.quoteReplacement(replacement));
             }
             m.appendTail(out);
-            return new Line(out.toString(), args);
+            String template = out.toString();
+            return new Line(kind, template, args ? ColorUtils.convertLegacy(template) : null, args);
         }
 
         Component render(Map<String, Object> values) {
             if (!hasArgs) {
                 return ColorUtils.translate(template);
             }
-            return ColorUtils.translate(template, TagResolver.resolver("arg", (queue, context) -> {
+            return ColorUtils.miniMessage(miniTemplate, arguments(values));
+        }
+
+        static TagResolver arguments(Map<String, Object> values) {
+            return TagResolver.resolver("arg", (queue, context) -> {
                 String name = queue.popOr("arg needs a name").value();
                 Object value = values.get(name);
                 if (value == null) {
@@ -300,7 +385,7 @@ public final class Messages {
                     return Tag.selfClosingInserting(component);
                 }
                 return Tag.selfClosingInserting(Component.text(String.valueOf(value)));
-            }));
+            });
         }
     }
 
@@ -309,6 +394,7 @@ public final class Messages {
         private final Plugin plugin;
         private String folder = "lang";
         private String defaultLocale = "en";
+        private BiFunction<CommandSender, String, String> placeholders;
 
         private Builder(Plugin plugin) {
             this.plugin = plugin;
@@ -327,6 +413,11 @@ public final class Messages {
                 throw new IllegalArgumentException("locale must not be blank");
             }
             this.defaultLocale = normalize(locale);
+            return this;
+        }
+
+        public Builder placeholders(BiFunction<CommandSender, String, String> placeholders) {
+            this.placeholders = placeholders;
             return this;
         }
 

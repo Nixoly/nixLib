@@ -1,5 +1,6 @@
 package dev.nixoly.nixlib.menu;
 
+import dev.nixoly.nixlib.utils.Warnings;
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;

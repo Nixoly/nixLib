@@ -84,7 +84,7 @@ public final class HexColors {
             try {
                 trimmed = PlainTextComponentSerializer.plainText().serialize(
                         LegacyComponentSerializer.legacySection().deserialize(trimmed));
-            } catch (Throwable ignored) {
+            } catch (RuntimeException ignored) {
                 trimmed = trimmed.replaceAll("§.", "");
             }
         }

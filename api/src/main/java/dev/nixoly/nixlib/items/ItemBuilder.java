@@ -1,5 +1,6 @@
 package dev.nixoly.nixlib.items;
 
+import dev.nixoly.nixlib.data.PdcKey;
 import dev.nixoly.nixlib.utils.ColorUtils;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
@@ -13,6 +14,7 @@ import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.potion.PotionEffect;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -105,14 +107,16 @@ public final class ItemBuilder {
     }
 
     public ItemBuilder glow() {
-        return mutate(meta -> {
-            meta.addEnchant(Enchantment.MENDING, 1, true);
-            meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
-        });
+        return glow(true);
     }
 
     public ItemBuilder glow(boolean glow) {
-        return glow ? glow() : this;
+        return mutate(meta -> {
+            if (!ItemMetaReflect.glint(meta, glow) && glow) {
+                meta.addEnchant(Enchantment.MENDING, 1, true);
+                meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
+            }
+        });
     }
 
     public ItemBuilder unbreakable(boolean unbreakable) {
@@ -152,6 +156,18 @@ public final class ItemBuilder {
 
     public ItemBuilder attribute(Attribute attribute, AttributeModifier modifier) {
         return mutate(meta -> meta.addAttributeModifier(attribute, modifier));
+    }
+
+    public <T> ItemBuilder pdc(PdcKey<T> key, T value) {
+        return mutate(meta -> key.set(meta.getPersistentDataContainer(), value));
+    }
+
+    public ItemBuilder potionEffect(PotionEffect effect) {
+        return mutate(meta -> {
+            if (meta instanceof org.bukkit.inventory.meta.PotionMeta potion) {
+                potion.addCustomEffect(effect, true);
+            }
+        });
     }
 
     public ItemBuilder pdcString(Plugin plugin, String key, String value) {

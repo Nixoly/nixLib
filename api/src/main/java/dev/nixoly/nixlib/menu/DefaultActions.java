@@ -1,5 +1,6 @@
 package dev.nixoly.nixlib.menu;
 
+import dev.nixoly.nixlib.utils.Warnings;
 import dev.nixoly.nixlib.gui.Gui;
 import dev.nixoly.nixlib.gui.GuiNavigation;
 import dev.nixoly.nixlib.gui.PagedGui;
@@ -25,7 +26,6 @@ final class DefaultActions {
     }
 
     static void install(ActionRegistry registry, Plugin plugin) {
-        Warnings.logger(plugin.getLogger());
         Integrations.registerBungee(plugin);
 
         registry.register("player", (ctx, arg) -> ctx.player().performCommand(stripSlash(arg)));

@@ -2,6 +2,7 @@ package dev.nixoly.nixlib.items;
 
 import be.seeseemelk.mockbukkit.MockBukkit;
 import be.seeseemelk.mockbukkit.MockPlugin;
+import dev.nixoly.nixlib.data.PdcKey;
 import org.bukkit.ChatColor;
 import org.bukkit.Material;
 import org.bukkit.enchantments.Enchantment;
@@ -59,8 +60,8 @@ class ItemBuilderTest {
                 .pdcInt(plugin, "cooldown", 30)
                 .build();
 
-        assertThat(NbtUtils.getString(plugin, item, "id")).contains("spell-fireball");
-        assertThat(NbtUtils.getInt(plugin, item, "cooldown")).contains(30);
+        assertThat(PdcKey.string(plugin, "id").get(item)).isEqualTo("spell-fireball");
+        assertThat(PdcKey.integer(plugin, "cooldown").get(item)).isEqualTo(30);
     }
 
     @Test

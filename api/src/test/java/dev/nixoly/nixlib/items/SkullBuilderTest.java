@@ -69,6 +69,14 @@ class SkullBuilderTest {
     }
 
     @Test
+    void sameTextureGetsTheSameProfileId() {
+        String hash = "http://textures.minecraft.net/texture/abc123";
+
+        assertThat(SkullBuilder.stableId(hash)).isEqualTo(SkullBuilder.stableId(hash));
+        assertThat(SkullBuilder.stableId(hash)).isNotEqualTo(SkullBuilder.stableId(hash + "4"));
+    }
+
+    @Test
     void acceptsRealPlayerNames() {
         assertThat(SkullBuilder.isPlayerName("Nixoly")).isTrue();
         assertThat(SkullBuilder.isPlayerName(".Bedrock_Name")).isTrue();

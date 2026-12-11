@@ -38,6 +38,7 @@ public final class ColorUtils {
             new ComponentCache(2048, input -> MINI.deserialize(legacyToMiniMessage(input)));
     private static final ComponentCache LEGACY =
             new ComponentCache(1024, input -> AMP_LEGACY.deserialize(translateBukkitHex(input)));
+    private static final ComponentCache MINI_ONLY = new ComponentCache(1024, MINI::deserialize);
 
     private ColorUtils() {}
 
@@ -48,7 +49,17 @@ public final class ColorUtils {
 
     public static Component miniMessage(String input) {
         if (input == null || input.isEmpty()) return Component.empty();
-        return MINI.deserialize(input);
+        return MINI_ONLY.get(input);
+    }
+
+    public static Component miniMessage(String input, TagResolver... resolvers) {
+        if (input == null || input.isEmpty()) return Component.empty();
+        return MINI.deserialize(input, resolvers);
+    }
+
+    public static String convertLegacy(String input) {
+        if (input == null || input.isEmpty()) return "";
+        return legacyToMiniMessage(input);
     }
 
     public static Component translate(String input) {

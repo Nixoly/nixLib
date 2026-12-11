@@ -11,5 +11,5 @@ public @interface Subscribe {
 
     int priority() default 0;
 
-    boolean ignoreCancelled() default false;
+    boolean receiveCancelled() default false;
 }

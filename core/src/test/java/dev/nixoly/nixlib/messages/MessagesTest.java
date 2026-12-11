@@ -113,6 +113,29 @@ class MessagesTest {
         assertThat(Files.exists(lang.resolve("tr.yml"))).isTrue();
     }
 
+    @Test
+    void effectLinesStayOutOfChat() {
+        Messages messages = Messages.builder(plugin).build();
+        PlayerMock player = server.addPlayer();
+
+        messages.send(player, "reward", "level", 5);
+
+        assertThat(plain(player.nextComponentMessage())).isEqualTo("Keep going");
+        assertThat(player.nextComponentMessage()).isNull();
+        assertThat(messages.lines(player, "reward", "level", 5)).extracting(MessagesTest::plain)
+                .containsExactly("Level up", "You reached 5", "+5", "Keep going");
+    }
+
+    @Test
+    void placeholderHookFillsPercentTokens() {
+        Messages messages = Messages.builder(plugin)
+                .placeholders((target, text) -> text.replace("%balance%", "1,250"))
+                .build();
+        PlayerMock player = server.addPlayer();
+
+        assertThat(plain(messages.get(player, "balance", "unit", "coins"))).isEqualTo("Balance: 1,250 coins");
+    }
+
     private static String plain(Component component) {
         return ColorUtils.stripColor(component);
     }

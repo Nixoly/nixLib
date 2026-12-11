@@ -33,19 +33,32 @@ public final class Hud {
     }
 
     public static void actionBar(Player player, Component text, Duration duration) {
+        actionBar(player, text, duration, 0);
+    }
+
+    public static boolean actionBar(Player player, Component text, Duration duration, int priority) {
         Objects.requireNonNull(text, "text");
         long ticks = toTicks(duration);
         if (ticks <= 0L) {
             clearActionBar(player);
-            return;
+            return false;
         }
-        player.sendActionBar(text);
         long now = currentTick();
+        boolean[] accepted = new boolean[1];
         update(player.getUniqueId(), state -> {
+            if (state.actionBar != null && priority < state.actionBarPriority && now < state.actionBarUntil) {
+                return;
+            }
             state.actionBar = text;
+            state.actionBarPriority = priority;
             state.actionBarSentAt = now;
             state.actionBarUntil = now + ticks;
+            accepted[0] = true;
         });
+        if (accepted[0]) {
+            player.sendActionBar(text);
+        }
+        return accepted[0];
     }
 
     public static void clearActionBar(Player player) {
@@ -195,6 +208,7 @@ public final class Hud {
 
     private static final class State {
         Component actionBar;
+        int actionBarPriority;
         long actionBarSentAt;
         long actionBarUntil;
         final List<TimedBar> bars = new ArrayList<>(2);

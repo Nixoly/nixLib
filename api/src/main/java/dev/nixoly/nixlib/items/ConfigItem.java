@@ -1,6 +1,8 @@
 package dev.nixoly.nixlib.items;
 
+import dev.nixoly.nixlib.collection.ExpiringCache;
 import dev.nixoly.nixlib.utils.ColorUtils;
+import dev.nixoly.nixlib.utils.Warnings;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
@@ -14,22 +16,23 @@ import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.LeatherArmorMeta;
 import org.bukkit.inventory.meta.PotionMeta;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.UnaryOperator;
 
 public final class ConfigItem {
 
-    private static final long REUSE_NANOS = 60_000_000_000L;
-    private static final int REUSE_LIMIT = 256;
-    private static final Map<String, Built> RECENT = new ConcurrentHashMap<>();
-
-    private record Built(ItemStack item, long at) {
-    }
+    private static final ExpiringCache<String, ItemStack> RECENT = ExpiringCache.builder()
+            .maxSize(512)
+            .expireAfterWrite(Duration.ofMinutes(1))
+            .build();
 
     private ConfigItem() {
     }
@@ -43,17 +46,17 @@ public final class ConfigItem {
             return new ItemStack(Material.STONE);
         }
         String key = renderedKey(section, text);
-        long now = System.nanoTime();
-        Built recent = RECENT.get(key);
-        if (recent != null && now - recent.at() < REUSE_NANOS) {
-            return recent.item().clone();
+        ItemStack recent = RECENT.get(key);
+        if (recent != null) {
+            return recent.clone();
         }
         ItemStack item = render(section, text);
-        if (RECENT.size() >= REUSE_LIMIT) {
-            RECENT.clear();
-        }
-        RECENT.put(key, new Built(item.clone(), now));
+        RECENT.put(key, item.clone());
         return item;
+    }
+
+    public static void clearCache() {
+        RECENT.invalidateAll();
     }
 
     private static String renderedKey(Map<String, Object> section, UnaryOperator<String> text) {
@@ -132,15 +135,21 @@ public final class ConfigItem {
             meta.setUnbreakable(true);
         }
 
-        if (asBool(section.get("glow"), false)) {
-            meta.addEnchant(Enchantment.MENDING, 1, true);
-            meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
+        Object glow = firstValue(section, "glow", "glint");
+        if (glow != null) {
+            boolean on = asBool(glow, false);
+            if (!ItemMetaReflect.glint(meta, on) && on) {
+                meta.addEnchant(Enchantment.MENDING, 1, true);
+                meta.addItemFlags(ItemFlag.HIDE_ENCHANTS);
+            }
         }
 
         applyEnchants(meta, asStringList(section.get("enchants")));
         applyItemFlags(meta, asStringList(firstPresent(section, "item-flags", "itemflags", "flags")));
         applyCustomModelData(meta, section.get("custom-model-data"));
         applyColor(meta, asString(section.get("color")));
+        applyPotionEffects(meta, asStringList(firstPresent(section, "potion-effects", "effects")));
+        applyPdc(meta, section.get("pdc"));
 
         Integer damage = asInt(section.get("damage"));
         if (damage != null && meta instanceof Damageable damageable) {
@@ -180,6 +189,14 @@ public final class ConfigItem {
     }
 
     private static ItemStack createBase(Map<String, Object> section, Material material, UnaryOperator<String> text) {
+        String customId = asString(section.get("custom-item"));
+        if (customId != null && !customId.isBlank()) {
+            CustomItem custom = CustomItems.get(customId.trim());
+            if (custom != null) {
+                return custom.create();
+            }
+            Warnings.once("config-item:custom:" + customId, "Unknown custom-item '" + customId + "' in item config, using material instead.");
+        }
         String texture = asString(section.get("texture"));
         if (texture != null && !texture.isBlank()) {
             return SkullBuilder.head().texture(texture.trim()).build();
@@ -206,7 +223,11 @@ public final class ConfigItem {
             return Material.STONE;
         }
         Material match = Material.matchMaterial(raw.trim());
-        return match == null ? Material.STONE : match;
+        if (match == null || !match.isItem()) {
+            Warnings.once("config-item:material:" + raw, "Unknown item material '" + raw + "' in item config, using STONE.");
+            return Material.STONE;
+        }
+        return match;
     }
 
     private static void applyEnchants(ItemMeta meta, List<String> enchants) {
@@ -226,6 +247,8 @@ public final class ConfigItem {
             Enchantment enchantment = resolveEnchant(name.trim());
             if (enchantment != null) {
                 meta.addEnchant(enchantment, Math.max(1, level), true);
+            } else {
+                Warnings.once("config-item:enchant:" + name, "Unknown enchantment '" + name.trim() + "' in item config.");
             }
         }
     }
@@ -237,11 +260,11 @@ public final class ConfigItem {
             if (byKey != null) {
                 return byKey;
             }
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
         }
         try {
             return Enchantment.getByName(name.toUpperCase(Locale.ROOT));
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
             return null;
         }
     }
@@ -254,6 +277,49 @@ public final class ConfigItem {
             try {
                 meta.addItemFlags(ItemFlag.valueOf(flag.trim().toUpperCase(Locale.ROOT)));
             } catch (IllegalArgumentException ignored) {
+            }
+        }
+    }
+
+    private static void applyPotionEffects(ItemMeta meta, List<String> effects) {
+        if (effects == null || !(meta instanceof PotionMeta potion)) {
+            return;
+        }
+        for (String entry : effects) {
+            String[] parts = entry.split(":");
+            PotionEffectType type = PotionEffectType.getByName(parts[0].trim().toUpperCase(Locale.ROOT));
+            if (type == null) {
+                type = PotionEffectType.getByKey(NamespacedKey.fromString(parts[0].trim().toLowerCase(Locale.ROOT)));
+            }
+            if (type == null) {
+                Warnings.once("config-item:effect:" + parts[0], "Unknown potion effect '" + parts[0] + "' in item config.");
+                continue;
+            }
+            Integer level = parts.length > 1 ? asInt(parts[1]) : null;
+            Integer seconds = parts.length > 2 ? asInt(parts[2]) : null;
+            int amplifier = Math.max(0, (level == null ? 1 : level) - 1);
+            int ticks = seconds == null ? 600 : Math.max(1, seconds) * 20;
+            potion.addCustomEffect(new PotionEffect(type, ticks, amplifier), true);
+        }
+    }
+
+    private static void applyPdc(ItemMeta meta, Object raw) {
+        if (!(raw instanceof Map<?, ?> map)) {
+            return;
+        }
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            NamespacedKey key = NamespacedKey.fromString(String.valueOf(entry.getKey()).toLowerCase(Locale.ROOT));
+            if (key == null) {
+                Warnings.once("config-item:pdc:" + entry.getKey(), "Invalid pdc key '" + entry.getKey() + "' in item config.");
+                continue;
+            }
+            Object value = entry.getValue();
+            if (value instanceof Integer number) {
+                meta.getPersistentDataContainer().set(key, PersistentDataType.INTEGER, number);
+            } else if (value instanceof Number number) {
+                meta.getPersistentDataContainer().set(key, PersistentDataType.DOUBLE, number.doubleValue());
+            } else if (value != null) {
+                meta.getPersistentDataContainer().set(key, PersistentDataType.STRING, String.valueOf(value));
             }
         }
     }

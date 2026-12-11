@@ -51,4 +51,27 @@ class PlaceholderRegistryTest {
         r.register("Foo", (p, a) -> "bar");
         assertThat(r.apply(null, "%FOO%")).isEqualTo("bar");
     }
+
+    @Test
+    void percentSignsAroundTokensStayAsWritten() {
+        PlaceholderRegistry r = new PlaceholderRegistry().register("sale", (p, a) -> "SUMMER");
+
+        assertThat(r.apply(null, "50% off, use %sale% at 100%")).isEqualTo("50% off, use SUMMER at 100%");
+        assertThat(r.apply(null, "%sale:%")).isEqualTo("%sale:%");
+        assertThat(r.apply(null, "%%sale%%")).isEqualTo("%SUMMER%");
+    }
+
+    @Test
+    void returnsTheSameStringWhenNothingMatches() {
+        PlaceholderRegistry r = new PlaceholderRegistry().register("a", (p, arg) -> "x");
+        String input = "%server_online% players online";
+
+        assertThat(r.apply(null, input)).isSameAs(input);
+    }
+
+    @Test
+    void rejectsKeysTheParserCannotReach() {
+        assertThatThrownBy(() -> new PlaceholderRegistry().register("has space", (p, a) -> ""))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

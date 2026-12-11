@@ -87,6 +87,50 @@ class EventBusTest {
         assertThat(bus.listenerCount()).isZero();
     }
 
+    @Test
+    void handlersForParentTypesReceiveSubclassEvents() {
+        EventBus bus = new EventBus();
+        List<String> seen = new ArrayList<>();
+        bus.on(Object.class, e -> seen.add("object"));
+        bus.on(Cancellable.class, 5, true, e -> seen.add("cancellable"));
+        bus.on(CancellableSpawn.class, e -> seen.add("spawn"));
+
+        bus.post(new CancellableSpawn());
+        bus.post(new HelloEvent("x"));
+
+        assertThat(seen).containsExactly("cancellable", "object", "spawn", "object");
+    }
+
+    @Test
+    void failingHandlerDoesNotStopTheOthers() {
+        EventBus bus = new EventBus();
+        AtomicInteger calls = new AtomicInteger();
+        bus.on(HelloEvent.class, 10, false, e -> {
+            throw new IllegalStateException("broken listener");
+        });
+        bus.on(HelloEvent.class, e -> calls.incrementAndGet());
+
+        bus.post(new HelloEvent("x"));
+
+        assertThat(calls).hasValue(1);
+    }
+
+    @Test
+    void closingASubscriptionRemovesOnlyThatHandler() {
+        EventBus bus = new EventBus();
+        AtomicInteger first = new AtomicInteger();
+        AtomicInteger second = new AtomicInteger();
+        Subscription sub = bus.on(HelloEvent.class, e -> first.incrementAndGet());
+        bus.on(HelloEvent.class, e -> second.incrementAndGet());
+
+        sub.close();
+        bus.post(new HelloEvent("x"));
+
+        assertThat(first).hasValue(0);
+        assertThat(second).hasValue(1);
+        assertThat(bus.listenerCount()).isEqualTo(1);
+    }
+
     static final class AnnotatedListener {
         String received;
 

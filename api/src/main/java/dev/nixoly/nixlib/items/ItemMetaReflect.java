@@ -36,6 +36,10 @@ final class ItemMetaReflect {
         }
     }
 
+    static boolean glint(ItemMeta meta, boolean glint) {
+        return invoke(meta, resolve(meta.getClass(), "setEnchantmentGlintOverride", Boolean.class), glint);
+    }
+
     static boolean hideTooltip(ItemMeta meta, boolean hide) {
         Method setter = resolve(meta.getClass(), "setHideTooltip", boolean.class);
         if (setter == null || !invoke(meta, setter, hide)) {
@@ -73,7 +77,6 @@ final class ItemMetaReflect {
         }
     }
 
-    // Method names here are unique per signature, so the name alone is a safe cache key.
     private static Method resolve(Class<?> metaClass, String name, Class<?>... parameters) {
         Map<String, Object> methods = RESOLVED.get(metaClass);
         Object cached = methods.get(name);

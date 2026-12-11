@@ -4,6 +4,7 @@ import be.seeseemelk.mockbukkit.MockBukkit;
 import be.seeseemelk.mockbukkit.MockPlugin;
 import be.seeseemelk.mockbukkit.ServerMock;
 import be.seeseemelk.mockbukkit.entity.PlayerMock;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
@@ -17,6 +18,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -292,6 +295,53 @@ class GuiTest {
         server.getPluginManager().callEvent(new PlayerQuitEvent(player, "bye"));
 
         assertThat(GuiNavigation.consumeSuppressBack(player.getUniqueId())).isFalse();
+    }
+
+    @Test
+    void editableSlotsAcceptItemsAndGiveThemBackOnClose() {
+        Gui gui = new Gui(Component.text("Input"), 1).editableSlots(4).returnEditableItemsOnClose(true);
+        gui.setItem(0, new ItemStack(Material.BARRIER));
+        PlayerMock player = server.addPlayer();
+        gui.open(player);
+
+        assertThat(click(player, 4, ClickType.LEFT).isCancelled()).isFalse();
+        assertThat(click(player, 0, ClickType.LEFT).isCancelled()).isTrue();
+        assertThat(click(player, 4, ClickType.SHIFT_LEFT).isCancelled()).isTrue();
+
+        gui.inventory().setItem(4, new ItemStack(Material.EMERALD, 3));
+        player.closeInventory();
+
+        assertThat(gui.inventory().getItem(4)).isNull();
+        assertThat(player.getInventory().contains(Material.EMERALD, 3)).isTrue();
+    }
+
+    @Test
+    void hopperMenusAreRecognised() {
+        Gui gui = new Gui(Component.text("Hopper"), InventoryType.HOPPER);
+
+        assertThat(gui.size()).isEqualTo(5);
+        assertThat(Gui.from(gui.inventory())).isSameAs(gui);
+        assertThatThrownBy(() -> gui.border(new ItemStack(Material.GLASS))).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void pagedGuiReplacesEntriesAndReportsPageTurns() {
+        PagedGui paged = new PagedGui("Paged", 3);
+        paged.pagination(18, new ItemStack(Material.ARROW), 26, new ItemStack(Material.ARROW));
+        List<Integer> turns = new ArrayList<>();
+        paged.onPageChange((menu, page) -> turns.add(page));
+        for (int i = 0; i < 12; i++) paged.addEntry(new ItemStack(Material.PAPER));
+        PlayerMock player = server.addPlayer();
+        paged.open(player, 0);
+
+        paged.nextPage();
+        paged.entries(List.of(GuiItem.of(new ItemStack(Material.DIAMOND))));
+        paged.refresh();
+
+        assertThat(turns).containsExactly(1);
+        assertThat(paged.currentPage()).isZero();
+        assertThat(paged.inventory().getItem(10).getType()).isEqualTo(Material.DIAMOND);
+        assertThat(paged.inventory().getItem(11)).isNull();
     }
 
     private InventoryClickEvent click(PlayerMock player, int slot, ClickType type) {

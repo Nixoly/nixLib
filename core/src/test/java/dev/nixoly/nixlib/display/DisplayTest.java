@@ -150,4 +150,35 @@ class DisplayTest {
             actionBars.add(message);
         }
     }
+
+    @Test
+    void lowerPriorityActionBarWaitsForTheHigherOne() {
+        PlayerMock player = server.addPlayer();
+
+        assertThat(Hud.actionBar(player, Component.text("Combat"), Duration.ofSeconds(5), 10)).isTrue();
+        assertThat(Hud.actionBar(player, Component.text("Coins +1"), Duration.ofSeconds(2), 0)).isFalse();
+        assertThat(Hud.actionBar(player, Component.text("Boss!"), Duration.ofSeconds(2), 10)).isTrue();
+    }
+
+    @Test
+    void sharedSidebarKeepsTheOtherPluginsScoreboard() {
+        PlayerMock player = server.addPlayer();
+        Scoreboard foreign = server.getScoreboardManager().getNewScoreboard();
+        foreign.registerNewTeam("red");
+        player.setScoreboard(foreign);
+
+        Sidebar sidebar = Sidebar.show(player, Component.text("Stats"), true);
+        sidebar.lines(List.of(Component.text("Kills: 1")));
+
+        assertThat(sidebar.isShared()).isTrue();
+        assertThat(player.getScoreboard()).isSameAs(foreign);
+        assertThat(foreign.getObjective(DisplaySlot.SIDEBAR)).isNotNull();
+
+        sidebar.close();
+
+        assertThat(player.getScoreboard()).isSameAs(foreign);
+        assertThat(foreign.getTeam("red")).isNotNull();
+        assertThat(foreign.getTeam("nixlib_line_0")).isNull();
+        assertThat(foreign.getObjective("nixlib_sidebar")).isNull();
+    }
 }

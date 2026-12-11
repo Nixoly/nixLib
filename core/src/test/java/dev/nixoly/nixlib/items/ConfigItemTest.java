@@ -1,9 +1,14 @@
 package dev.nixoly.nixlib.items;
 
 import be.seeseemelk.mockbukkit.MockBukkit;
+import dev.nixoly.nixlib.NixLib;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.inventory.meta.PotionMeta;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.potion.PotionEffectType;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.AfterEach;
@@ -80,5 +85,44 @@ class ConfigItemTest {
 
     private static String plain(Component component) {
         return PlainTextComponentSerializer.plainText().serialize(component);
+    }
+
+    @Test
+    void unknownMaterialFallsBackToStone() {
+        ItemStack item = ConfigItem.build(Map.of("material", "NOT_A_THING"));
+
+        assertThat(item.getType()).isEqualTo(Material.STONE);
+    }
+
+    @Test
+    void customItemKeyStartsFromTheRegisteredItem() {
+        NixLib.bootstrap(MockBukkit.createMockPlugin("nixlib"));
+        CustomItems.register(CustomItem.builder("ruby").item(() -> new ItemStack(Material.RED_DYE)).build());
+        try {
+            ItemStack item = ConfigItem.build(Map.of("custom-item", "ruby", "name", "&cRuby"));
+
+            assertThat(CustomItems.of(item)).isNotNull();
+            assertThat(item.getType()).isEqualTo(Material.RED_DYE);
+        } finally {
+            CustomItems.unregisterAll();
+            NixLib.shutdown();
+        }
+    }
+
+    @Test
+    void pdcAndPotionEffectsAreWritten() {
+        ItemStack item = ConfigItem.build(Map.of(
+                "material", "POTION",
+                "potion-effects", List.of("speed:2:30"),
+                "pdc", Map.of("shop:price", 25, "shop:tag", "vip")));
+
+        PotionMeta meta = (PotionMeta) item.getItemMeta();
+        assertThat(meta.getCustomEffects()).singleElement().satisfies(effect -> {
+            assertThat(effect.getType()).isEqualTo(PotionEffectType.SPEED);
+            assertThat(effect.getAmplifier()).isEqualTo(1);
+            assertThat(effect.getDuration()).isEqualTo(600);
+        });
+        assertThat(meta.getPersistentDataContainer().get(NamespacedKey.fromString("shop:price"), PersistentDataType.INTEGER)).isEqualTo(25);
+        assertThat(meta.getPersistentDataContainer().get(NamespacedKey.fromString("shop:tag"), PersistentDataType.STRING)).isEqualTo("vip");
     }
 }
