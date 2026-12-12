@@ -9,7 +9,7 @@ on:
       tag:
         description: Semver tag to build and publish
         required: true
-        default: "1.5.0"
+        default: "2.0.0"
 
 permissions:
   contents: write
@@ -41,17 +41,17 @@ jobs:
             core/build/libs/core-*.jar
             folia/build/libs/folia-*.jar
           body: |
-            Per-player lang files, typed command arguments, chat prompts, SQL schema migrations and configs that reload when edited.
+            Library IO now runs off the server thread by default, and 2.0.0 adds config-driven menus, new data tools and region events, all load tested on a real Paper server.
 
-            - Messages loads lang files in the player's language, keeps them in sync with the jar and inserts placeholders as plain text
-            - Command arguments can be typed, with parsing, tab completion and a usage line on bad input
-            - ChatPrompt asks a player for input in chat with validation, retries, timeout and cancel words
-            - SchemaMigrator applies numbered SQL scripts once, in order, with per-dialect variants
-            - ConfigWatcher reloads configs and lang folders after they change on disk
-            - CustomItem attaches click, use, attack and break handlers plus cooldowns to items by id
-            - PlayerSnapshot saves and restores inventory, stats, effects and location, and encodes to bytes
-            - ProxyMessenger sends and receives BungeeCord/Velocity plugin messages and queues them until a player is online
-            - Events registers Bukkit listeners as lambdas that can expire; TimeUtils parses and formats durations like 1d 2h
+            - Database, config and file work runs on the library's own threads; blocking calls on the server thread log a warning
+            - YAML menus with view and click requirements, math expressions and item matching
+            - Record tables, cached leaderboards, timers that survive restarts, a name and UUID cache and Redis messaging
+            - Region enter and leave events and placed block tracking stored in chunk data
+            - Text animations, chat pages, particle shapes, sign and dialog forms and confirm menus
+            - Update checks, Discord webhooks, a profiler, daily log files and debug categories
+            - Command cooldowns, confirmations, auto help and new argument types; items with charges
+            - Fixes across sidebars, the event bus, menus and proxy messaging; region and placeholder lookups allocate far less
+            - Breaking changes are listed under Upgrading from 1.x in the README
 
       - name: Publish to GitHub Packages
         continue-on-error: true

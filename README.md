@@ -27,7 +27,7 @@ repositories {
     exclusiveContent {
         forRepositories(
             ivy {
-                url = uri("https://github.com/Nixoly/nixLib/releases/download/1.5.0")
+                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.0.0")
                 patternLayout { artifact("[artifact]-[revision].[ext]") }
                 metadataSources { artifact() }
             }
@@ -37,9 +37,9 @@ repositories {
 }
 
 dependencies {
-    implementation("dev.nixoly.nixLib:api:1.5.0")
-    implementation("dev.nixoly.nixLib:core:1.5.0")
-    implementation("dev.nixoly.nixLib:folia:1.5.0")
+    implementation("dev.nixoly.nixLib:api:2.0.0")
+    implementation("dev.nixoly.nixLib:core:2.0.0")
+    implementation("dev.nixoly.nixLib:folia:2.0.0")
 }
 ```
 
@@ -75,6 +75,27 @@ public final class MyPlugin extends JavaPlugin {
     }
 }
 ```
+
+## Threads and async IO
+
+Anything that touches disk, a database or the network runs on the library's own IO pool, never on
+the server thread and never on the shared ForkJoin pool. The pool is created by `bootstrap` (size it
+with `NixLib.bootstrap(this, threads)`) and drained by `shutdown`. Bukkit calls stay on the thread
+that owns the player, entity or region.
+
+```java
+Futures.onEntity(Futures.io(() -> loadFromDisk(id)), player)
+        .thenAccept(data -> player.sendMessage(data.summary()));
+
+config.reloadAsync();
+db.queryAsync("SELECT ...", Row::read);
+```
+
+`Futures.onGlobal`, `onRegion` and `onEntity` hop a result back to the right thread, and
+`logFailure(future, "saving homes")` makes sure a failed future ends up in the log instead of
+vanishing. The blocking variants (`load`, `save`, `query`) still exist; called on the server thread
+they log one warning per call site. `ThreadGuard.mode(Mode.THROW)` turns that into an exception
+for tests, `Mode.OFF` silences it.
 
 ## Config
 
@@ -575,6 +596,149 @@ Plugin messages need an online player to travel through. When nobody is
 online, outgoing messages wait in a queue of up to 100 and go out a tick after
 someone joins. Queries time out after five seconds.
 
+## YAML menus
+
+`MenuRegistry` builds inventories from config files, with view and click requirements, priorities
+per slot, actions and live refresh.
+
+```yaml
+title: "&8Shop for {player}"
+rows: 3
+update-interval: 20
+open-actions: ["[sound] UI_BUTTON_CLICK"]
+items:
+  vip:
+    material: DIAMOND
+    slot: 13
+    priority: 1
+    view-requirement: ["[permission] shop.vip"]
+  normal:
+    material: STONE
+    slot: 13
+    priority: 5
+  buy:
+    material: EMERALD
+    slot: 22
+    lore: ["&7Price: %shop:price%"]
+    update: true
+    click-requirement:
+      requirements:
+        money: {type: money, amount: 500, take: true}
+        level: {type: expression, expression: "%stats:level% * 2 >= 20"}
+      deny-actions: ["[message] &cYou can't afford that."]
+    actions: ["[console] give {player} diamond 1", "[refresh]"]
+```
+
+```java
+MenuRegistry menus = MenuRegistry.create(this);
+menus.placeholders((player, text) -> placeholders.apply(player, text));
+menus.loadFolderAsync(getDataFolder().toPath().resolve("menus"));
+menus.open(player, "shop");
+```
+
+Requirement types are `permission`, `money`, `item`, `exp`, `level`, `placeholder`, `expression`
+and `itemmatch`; prefix any of them with `!` to negate, register your own through
+`menus.requirements().register(...)`. `[openguimenu] other` switches menus, `[refresh]` redraws.
+`provider(name, player -> rows)` fills paged content from code.
+
+`Expression.compile("%level% * 1.5 + max(2, %prestige%)")` is the evaluator behind `expression`.
+It compiles once and evaluates without allocating; use it on its own for config formulas.
+`ItemMatcher` reads rules like `material`, `name-contains`, `lore-contains`, `model-data`,
+`custom-item` and `enchant` from config and can `count`, `has` and `take` from inventories.
+
+## Records, leaderboards and timers
+
+```java
+record Home(String owner, String name, String world, double x, double y, double z) {}
+
+RecordTable<Home> homes = RecordTable.of(db, "homes", Home.class, "owner", "name");
+homes.createAsync();
+homes.saveAsync(new Home(id, "base", "world", 10, 64, -3));
+homes.whereAsync("owner = ?", id).thenAccept(list -> ...);
+```
+
+`RecordTable` maps record components to columns, upserts per dialect and has a sync and async
+version of every call.
+
+`Leaderboard.builder("kills").source(() -> loadTop()).limit(100).refreshEvery(Duration.ofMinutes(1))`
+refreshes off-thread and answers `top(n)`, `at(rank)` and `rankOf(id)` from memory.
+
+`PersistentTimers.create(db, "timers")` stores jobs in a table, so a "unban in 7 days" or "crate
+restock at 18:00" survives restarts. Register `handler(type, job -> ...)`, then `schedule(type,
+payload, delay)`; due jobs run on start and on every poll.
+
+`NameCache` resolves names and UUIDs from online players, memory, an optional table and the Mojang
+API (rate limited, off by default for offline-mode servers).
+
+## Redis messaging
+
+`RedisMessenger.builder("myplugin").address("127.0.0.1", 6379).connect()` gives pub/sub across
+servers without a player online. Your own messages are filtered out unless you ask for them, and the
+connection comes back by itself after a drop. Jedis is `compileOnly`, so shade it yourself.
+
+## Animations, pages and particles
+
+- `TextAnimation` - `frames`, `typewriter`, `blink`, `gradientScroll`, `rainbow`. Frames are built
+  once, `frame(tick)` is a binary search with no allocation. Feed it to a sidebar title or boss bar.
+- `ChatPaginator.builder("/warps {page}")` - clickable `<<` / `>>` pages for long lists.
+- `ParticleShape` - `line`, `circle`, `sphere`, `helix`, `cuboidEdges`, precomputed points that
+  can be rotated, scaled and shown to one player or a whole world.
+
+## Forms and confirmations
+
+- `SignPrompt.ask(player).line(1, "Amount").then(lines -> ...)` - virtual sign on Paper, chat
+  fallback everywhere else.
+- `DialogForm` - Paper's dialog screens (1.21.6+) with text, number and toggle inputs, falling back
+  to chained chat questions on older servers.
+- `ConfirmGui.builder().question(item, 13).onConfirm(...).onDeny(...).open(player)` - yes/no menu,
+  closing counts as no unless you say otherwise.
+
+## Region events and placed blocks
+
+`RegionWatcher.watch(index).onEnter(...).onLeave(...).canEnter(gate).start()` fires enter and leave
+for a `RegionIndex`, and a gate can push players back. Moves inside the same block cost a few
+nanoseconds and nothing is allocated.
+
+`PlacedBlocks.track(plugin).only(type -> ores.contains(type)).start()` remembers player-placed blocks
+in chunk data, following pistons, explosions, burning and flowing liquids, so `isPlaced(block)` keeps
+ore and crop farms honest across restarts.
+
+## Tools
+
+- `UpdateChecker.github("MyPlugin", version, "me/myplugin")` (also `modrinth`, `spigot`) checks in
+  the background and tells admins on join.
+- `DiscordWebhook.builder(url).build().send(message)` - queued, retries on 429 and 5xx, embeds.
+- `Profiler` - `time("save", () -> ...)`, then `report()` with calls, average, p95, p99 and max,
+  or `print(sender, 10)`.
+- `FileLog.builder(folder, "trades")` - daily files, gzipped and pruned after `keepDays`.
+- `DebugLog.create(logger).categories(config.debug)` - `debug("menus", () -> expensive())` costs
+  nothing while the category is off; admins can `watch` a category in chat.
+- `ExpiringCache.builder().expireAfterAccess(Duration.ofMinutes(5)).maxSize(1000).build()`.
+
+## Command extras
+
+`CommandSpec` subcommands and the root take `.cooldown(duration)` and `.confirm(window)`, with
+`cooldownBypass(permission)` and your own messages. `autoHelp()` adds a paged, permission filtered
+help listing whose lines suggest the command on click. `Args` adds `players()` (`@a`, `@p`, `@r`,
+`@s`, `*`, comma lists), `coordinate(Axis.X)` with `~`, `item()`, `customItem()`, `enchantment()`,
+`sound()` and `uuid()`.
+
+## Performance
+
+Three layers of tests keep the library cheap:
+
+```bash
+./gradlew :benchmarks:jmh          # micro benchmarks, ns/op and bytes/op
+./gradlew :core:perfTest           # 200 simulated players, fails above 0.5 ms/tick
+bash perf/run.sh on 100            # real Paper server with 100 bot clients
+```
+
+The simulated test runs sidebars with an animated title and placeholder lines, a region watcher
+with 50 regions, an item with charges and refreshing YAML menus for 200 players and measures
+0.11 ms of library time per tick. On a real Paper 1.21.11 server with 100 walking, clicking bots,
+the library and the test plugin account for about 1.8% of server thread time, most of it Paper
+turning sidebar titles into packets.
+
 ## Other bits
 
 - `ColorUtils` - Adventure-only. `parse("&aHi &#ff0000there")` and
@@ -616,6 +780,23 @@ someone joins. Queries time out after five seconds.
 - `TimeUtils` - `parse("1d 2h30m")` to a `Duration`, `format(duration)` to
   `1d 2h 30m` with your own unit labels if you like, `formatClock` for
   `01:02:30` and `toTicks` for the scheduler.
+
+## Upgrading from 1.x
+
+- `@Subscribe(ignoreCancelled = true)` and `EventBus.on(type, priority, ignoreCancelled, handler)`
+  are now `receiveCancelled`; the meaning is unchanged, the old name said the opposite of what it did.
+- `EventBus.on` and `subscribeAll` return a `Subscription` instead of the bus. Handlers registered
+  for a supertype or interface now receive subclass events, run in priority order, and one handler
+  throwing no longer stops the rest.
+- `NbtUtils` is gone, use `PdcKey`.
+- `Warnings` moved from `menu` to `utils`.
+- `Gui.title()` returns a `Component`.
+- Custom `Scheduler` implementations need `runFor(entity, task, retired)` and
+  `runForTimer(entity, task, retired, delay, period)`.
+- Database `*Async` calls run on the database's own workers instead of the common pool.
+- Blocking IO on the server thread logs a warning; see `ThreadGuard`.
+- `Hud.actionBar` takes an optional priority, a lower priority message no longer overwrites a
+  higher one that is still showing.
 
 ## Building from source
 
