@@ -1,0 +1,249 @@
+package dev.nixoly.nixlib.proxy;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.io.BufferedInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class RedisMessengerTest {
+
+    private FakeRedis redis;
+    private final List<RedisMessenger> opened = new ArrayList<>();
+
+    @BeforeEach
+    void start() throws IOException {
+        redis = new FakeRedis();
+    }
+
+    @AfterEach
+    void stop() throws IOException {
+        opened.forEach(RedisMessenger::close);
+        redis.close();
+    }
+
+    @Test
+    void otherServersReceiveButTheSenderDoesNot() throws Exception {
+        RedisMessenger lobby = connect("lobby", false);
+        RedisMessenger game = connect("game", false);
+        LinkedBlockingQueue<String> lobbyGot = new LinkedBlockingQueue<>();
+        LinkedBlockingQueue<String> gameGot = new LinkedBlockingQueue<>();
+        lobby.listen("party", (sender, payload) -> lobbyGot.add(sender + ":" + payload));
+        game.listen("party", (sender, payload) -> gameGot.add(sender + ":" + payload));
+        awaitConnected(lobby, game);
+
+        lobby.publish("party", "invite\nsteve").get(5, TimeUnit.SECONDS);
+
+        assertThat(gameGot.poll(5, TimeUnit.SECONDS)).isEqualTo("lobby:invite\nsteve");
+        assertThat(lobbyGot.poll(200, TimeUnit.MILLISECONDS)).isNull();
+    }
+
+    @Test
+    void ownMessagesCanBeReceivedOnRequest() throws Exception {
+        RedisMessenger solo = connect("solo", true);
+        LinkedBlockingQueue<String> got = new LinkedBlockingQueue<>();
+        solo.listen("sync", (sender, payload) -> {
+            throw new IllegalStateException("listener bug");
+        });
+        solo.listen("sync", (sender, payload) -> got.add(payload));
+        awaitConnected(solo);
+
+        solo.publish("sync", "a").get(5, TimeUnit.SECONDS);
+        solo.publish("other", "ignored").get(5, TimeUnit.SECONDS);
+        solo.publish("sync", "b").get(5, TimeUnit.SECONDS);
+
+        assertThat(got.poll(5, TimeUnit.SECONDS)).isEqualTo("a");
+        assertThat(got.poll(5, TimeUnit.SECONDS)).isEqualTo("b");
+    }
+
+    @Test
+    void subscriberReconnectsAfterTheServerDropsIt() throws Exception {
+        RedisMessenger lobby = connect("lobby", false);
+        RedisMessenger game = connect("game", false);
+        LinkedBlockingQueue<String> got = new LinkedBlockingQueue<>();
+        game.listen("party", (sender, payload) -> got.add(payload));
+        awaitConnected(lobby, game);
+
+        redis.dropSubscribers();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (redis.subscriberCount() < 2 && System.nanoTime() < deadline) {
+            Thread.sleep(20);
+        }
+        lobby.publish("party", "after").get(5, TimeUnit.SECONDS);
+
+        assertThat(got.poll(5, TimeUnit.SECONDS)).isEqualTo("after");
+    }
+
+    private RedisMessenger connect(String id, boolean own) {
+        RedisMessenger messenger = RedisMessenger.builder("test")
+                .address("127.0.0.1", redis.port())
+                .serverId(id)
+                .receiveOwnMessages(own)
+                .reconnectDelay(Duration.ofMillis(50))
+                .deliverOn(Runnable::run)
+                .publishOn(Runnable::run)
+                .connect();
+        opened.add(messenger);
+        return messenger;
+    }
+
+    private static void awaitConnected(RedisMessenger... messengers) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        for (RedisMessenger messenger : messengers) {
+            while (!messenger.connected() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertThat(messenger.connected()).isTrue();
+        }
+    }
+
+    static final class FakeRedis implements AutoCloseable {
+
+        private final ServerSocket socket = new ServerSocket(0);
+        private final List<Subscriber> subscribers = new CopyOnWriteArrayList<>();
+        private final List<Socket> clients = new CopyOnWriteArrayList<>();
+
+        record Subscriber(Socket socket, OutputStream out, String pattern) {
+        }
+
+        FakeRedis() throws IOException {
+            Thread acceptor = new Thread(() -> {
+                while (!socket.isClosed()) {
+                    try {
+                        Socket client = socket.accept();
+                        clients.add(client);
+                        Thread worker = new Thread(() -> serve(client));
+                        worker.setDaemon(true);
+                        worker.start();
+                    } catch (IOException e) {
+                        return;
+                    }
+                }
+            });
+            acceptor.setDaemon(true);
+            acceptor.start();
+        }
+
+        int port() {
+            return socket.getLocalPort();
+        }
+
+        int subscriberCount() {
+            return subscribers.size();
+        }
+
+        void dropSubscribers() throws IOException {
+            for (Subscriber subscriber : subscribers) {
+                subscribers.remove(subscriber);
+                subscriber.socket.close();
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            socket.close();
+            for (Socket client : clients) {
+                client.close();
+            }
+        }
+
+        private void serve(Socket client) {
+            try (client) {
+                InputStream in = new BufferedInputStream(client.getInputStream());
+                OutputStream out = client.getOutputStream();
+                while (true) {
+                    List<String> command = readCommand(in);
+                    if (command == null) {
+                        return;
+                    }
+                    switch (command.get(0).toUpperCase(Locale.ROOT)) {
+                        case "PING" -> write(out, "+PONG\r\n");
+                        case "PSUBSCRIBE" -> {
+                            String pattern = command.get(1);
+                            subscribers.add(new Subscriber(client, out, pattern));
+                            write(out, array(bulk("psubscribe"), bulk(pattern), ":1\r\n"));
+                        }
+                        case "PUNSUBSCRIBE" -> {
+                            subscribers.removeIf(s -> s.socket == client);
+                            write(out, array(bulk("punsubscribe"), "$-1\r\n", ":0\r\n"));
+                        }
+                        case "PUBLISH" -> {
+                            int delivered = 0;
+                            for (Subscriber subscriber : subscribers) {
+                                String prefix = subscriber.pattern.substring(0, subscriber.pattern.length() - 1);
+                                if (command.get(1).startsWith(prefix)) {
+                                    delivered++;
+                                    write(subscriber.out, array(bulk("pmessage"), bulk(subscriber.pattern),
+                                            bulk(command.get(1)), bulk(command.get(2))));
+                                }
+                            }
+                            write(out, ":" + delivered + "\r\n");
+                        }
+                        default -> write(out, "+OK\r\n");
+                    }
+                }
+            } catch (IOException e) {
+                subscribers.removeIf(s -> s.socket == client);
+            }
+        }
+
+        private static void write(OutputStream out, String text) throws IOException {
+            synchronized (out) {
+                out.write(text.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+        }
+
+        private static String array(String... parts) {
+            return "*" + parts.length + "\r\n" + String.join("", parts);
+        }
+
+        private static String bulk(String text) {
+            return "$" + text.getBytes(StandardCharsets.UTF_8).length + "\r\n" + text + "\r\n";
+        }
+
+        private static List<String> readCommand(InputStream in) throws IOException {
+            String header = readLine(in);
+            if (header == null) {
+                return null;
+            }
+            int count = Integer.parseInt(header.substring(1));
+            List<String> parts = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                int length = Integer.parseInt(readLine(in).substring(1));
+                byte[] data = in.readNBytes(length);
+                in.readNBytes(2);
+                parts.add(new String(data, StandardCharsets.UTF_8));
+            }
+            return parts;
+        }
+
+        private static String readLine(InputStream in) throws IOException {
+            StringBuilder line = new StringBuilder();
+            int c;
+            while ((c = in.read()) != -1) {
+                if (c == '\r') {
+                    in.read();
+                    return line.toString();
+                }
+                line.append((char) c);
+            }
+            return null;
+        }
+    }
+}
