@@ -9,7 +9,10 @@ import org.bukkit.event.Event;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.inventory.PrepareItemCraftEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
@@ -19,6 +22,7 @@ import org.bukkit.plugin.Plugin;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -30,6 +34,7 @@ public final class CustomItems {
     private static final List<Subscription> LISTENERS = new ArrayList<>();
     private static final Object LOCK = new Object();
     private static volatile PdcKey<String> key;
+    private static volatile PdcKey<Integer> chargesKey;
     private static Plugin owner;
 
     private CustomItems() {
@@ -78,6 +83,7 @@ public final class CustomItems {
             LISTENERS.clear();
             owner = null;
             key = null;
+            chargesKey = null;
         }
     }
 
@@ -95,6 +101,20 @@ public final class CustomItems {
         return current;
     }
 
+    static PdcKey<Integer> chargesKey() {
+        PdcKey<Integer> current = chargesKey;
+        if (current == null) {
+            synchronized (LOCK) {
+                current = chargesKey;
+                if (current == null) {
+                    current = PdcKey.integer(NixLib.get().plugin(), "item-charges");
+                    chargesKey = current;
+                }
+            }
+        }
+        return current;
+    }
+
     private static void ensureListening() {
         Plugin plugin = NixLib.get().plugin();
         if (owner == plugin && !LISTENERS.isEmpty() && LISTENERS.get(0).active()) {
@@ -103,6 +123,7 @@ public final class CustomItems {
         LISTENERS.forEach(Subscription::close);
         LISTENERS.clear();
         key = null;
+        chargesKey = null;
         owner = plugin;
         LISTENERS.add(Events.listen(PlayerInteractEvent.class).handler(CustomItems::onInteract));
         LISTENERS.add(Events.listen(PlayerItemConsumeEvent.class).ignoreCancelled().handler(CustomItems::onConsume));
@@ -110,6 +131,12 @@ public final class CustomItems {
         LISTENERS.add(Events.listen(BlockBreakEvent.class).ignoreCancelled().handler(CustomItems::onBreak));
         LISTENERS.add(Events.listen(PlayerDropItemEvent.class).priority(EventPriority.LOW).ignoreCancelled()
                 .handler(CustomItems::onDrop));
+        LISTENERS.add(Events.listen(BlockPlaceEvent.class).priority(EventPriority.LOW).ignoreCancelled()
+                .handler(CustomItems::onPlace));
+        LISTENERS.add(Events.listen(PrepareItemCraftEvent.class).priority(EventPriority.HIGH)
+                .handler(CustomItems::onCraft));
+        LISTENERS.add(Events.listen(PlayerDeathEvent.class).priority(EventPriority.HIGH)
+                .handler(CustomItems::onDeath));
     }
 
     private static void onInteract(PlayerInteractEvent event) {
@@ -157,6 +184,41 @@ public final class CustomItems {
         CustomItem item = of(hand);
         if (item != null) {
             item.breakBlock(new ItemContext(item, player, hand, EquipmentSlot.HAND, null, event.getBlock(), event));
+        }
+    }
+
+    private static void onPlace(BlockPlaceEvent event) {
+        CustomItem item = of(event.getItemInHand());
+        if (item != null && item.unplaceable()) {
+            event.setCancelled(true);
+        }
+    }
+
+    private static void onCraft(PrepareItemCraftEvent event) {
+        if (ITEMS.isEmpty()) {
+            return;
+        }
+        for (ItemStack ingredient : event.getInventory().getMatrix()) {
+            CustomItem item = of(ingredient);
+            if (item != null && item.uncraftable()) {
+                event.getInventory().setResult(null);
+                return;
+            }
+        }
+    }
+
+    private static void onDeath(PlayerDeathEvent event) {
+        if (event.getKeepInventory() || ITEMS.isEmpty()) {
+            return;
+        }
+        Iterator<ItemStack> drops = event.getDrops().iterator();
+        while (drops.hasNext()) {
+            ItemStack drop = drops.next();
+            CustomItem item = of(drop);
+            if (item != null && item.keepOnDeath()) {
+                drops.remove();
+                event.getItemsToKeep().add(drop);
+            }
         }
     }
 

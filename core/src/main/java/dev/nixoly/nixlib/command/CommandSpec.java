@@ -3,6 +3,7 @@ package dev.nixoly.nixlib.command;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -25,6 +26,15 @@ public final class CommandSpec {
     private final List<SuggestionProvider> rootArgs;
     private final List<Argument> rootArguments;
     private final BiConsumer<CommandContext, ArgumentProblem> invalidArgument;
+    private final Duration cooldown;
+    private final Duration confirm;
+    private final String cooldownBypass;
+    private final String cooldownMessage;
+    private final String confirmMessage;
+    private final boolean help;
+    private final int helpPageSize;
+    private final String helpHeader;
+    private final String helpLine;
 
     private CommandSpec(Builder builder) {
         this.label = builder.label;
@@ -38,6 +48,18 @@ public final class CommandSpec {
         this.rootArgs = List.copyOf(builder.rootArgs);
         this.rootArguments = checked(builder.rootArguments, builder.rootArgs);
         this.invalidArgument = builder.invalidArgument;
+        this.cooldown = builder.cooldown;
+        this.confirm = builder.confirm;
+        this.cooldownBypass = builder.cooldownBypass;
+        this.cooldownMessage = builder.cooldownMessage;
+        this.confirmMessage = builder.confirmMessage;
+        this.help = builder.help;
+        this.helpPageSize = builder.helpPageSize;
+        this.helpHeader = builder.helpHeader;
+        this.helpLine = builder.helpLine;
+        if (help && findSub("help") != null) {
+            throw new IllegalStateException("autoHelp() adds its own help sub-command; remove the custom one");
+        }
     }
 
     public static Builder builder(@NotNull String label) {
@@ -92,6 +114,42 @@ public final class CommandSpec {
         return invalidArgument;
     }
 
+    public @Nullable Duration cooldown() {
+        return cooldown;
+    }
+
+    public @Nullable Duration confirm() {
+        return confirm;
+    }
+
+    @Nullable String cooldownBypass() {
+        return cooldownBypass;
+    }
+
+    @NotNull String cooldownMessage() {
+        return cooldownMessage;
+    }
+
+    @NotNull String confirmMessage() {
+        return confirmMessage;
+    }
+
+    public boolean help() {
+        return help;
+    }
+
+    int helpPageSize() {
+        return helpPageSize;
+    }
+
+    @NotNull String helpHeader() {
+        return helpHeader;
+    }
+
+    @NotNull String helpLine() {
+        return helpLine;
+    }
+
     public @Nullable Sub findSub(@NotNull String token) {
         for (Sub sub : subs) {
             for (String name : sub.names()) {
@@ -126,6 +184,13 @@ public final class CommandSpec {
         return List.copyOf(arguments);
     }
 
+    private static Duration positive(Duration duration) {
+        if (duration != null && (duration.isNegative() || duration.isZero())) {
+            throw new IllegalArgumentException("duration must be positive: " + duration);
+        }
+        return duration;
+    }
+
     private static Argument argument(String name, ArgumentType<?> type, boolean optional, Object fallback) {
         if (name == null || name.isBlank() || name.indexOf(' ') >= 0) {
             throw new IllegalArgumentException("argument name must be one word");
@@ -148,9 +213,15 @@ public final class CommandSpec {
         private final CommandAction action;
         private final List<SuggestionProvider> argSuggestions;
         private final List<Argument> arguments;
+        private final String description;
+        private final Duration cooldown;
+        private final Duration confirm;
 
         private Sub(Builder builder) {
             this.names = List.copyOf(builder.names);
+            this.description = builder.description;
+            this.cooldown = builder.cooldown;
+            this.confirm = builder.confirm;
             this.permission = builder.permission;
             this.action = builder.action;
             this.argSuggestions = List.copyOf(builder.argSuggestions);
@@ -181,6 +252,18 @@ public final class CommandSpec {
             return arguments;
         }
 
+        public @NotNull String description() {
+            return description;
+        }
+
+        public @Nullable Duration cooldown() {
+            return cooldown;
+        }
+
+        public @Nullable Duration confirm() {
+            return confirm;
+        }
+
         public static final class Builder {
 
             private final List<String> names = new ArrayList<>();
@@ -188,6 +271,9 @@ public final class CommandSpec {
             private CommandAction action;
             private final List<SuggestionProvider> argSuggestions = new ArrayList<>();
             private final List<Argument> arguments = new ArrayList<>();
+            private String description = "";
+            private Duration cooldown;
+            private Duration confirm;
 
             Builder(@NotNull String name) {
                 this.names.add(name);
@@ -206,6 +292,21 @@ public final class CommandSpec {
 
             public Builder permission(@Nullable String permission) {
                 this.permission = permission;
+                return this;
+            }
+
+            public Builder description(@NotNull String description) {
+                this.description = Objects.requireNonNull(description, "description");
+                return this;
+            }
+
+            public Builder cooldown(@Nullable Duration cooldown) {
+                this.cooldown = positive(cooldown);
+                return this;
+            }
+
+            public Builder confirm(@Nullable Duration window) {
+                this.confirm = positive(window);
                 return this;
             }
 
@@ -259,6 +360,15 @@ public final class CommandSpec {
         private final List<SuggestionProvider> rootArgs = new ArrayList<>();
         private final List<Argument> rootArguments = new ArrayList<>();
         private BiConsumer<CommandContext, ArgumentProblem> invalidArgument;
+        private Duration cooldown;
+        private Duration confirm;
+        private String cooldownBypass;
+        private String cooldownMessage = "&cWait {time} before using this again.";
+        private String confirmMessage = "&eRun the command again within {seconds}s to confirm.";
+        private boolean help;
+        private int helpPageSize = 8;
+        private String helpHeader = "&8&m        &r &6{label} help &7{page}/{pages} &8&m        ";
+        private String helpLine = "&e{usage} &8- &7{description}";
 
         Builder(@NotNull String label) {
             this.label = label;
@@ -332,6 +442,43 @@ public final class CommandSpec {
 
         public Builder onInvalidArgument(@Nullable BiConsumer<CommandContext, ArgumentProblem> handler) {
             this.invalidArgument = handler;
+            return this;
+        }
+
+        public Builder cooldown(@Nullable Duration cooldown) {
+            this.cooldown = positive(cooldown);
+            return this;
+        }
+
+        public Builder confirm(@Nullable Duration window) {
+            this.confirm = positive(window);
+            return this;
+        }
+
+        public Builder cooldownBypass(@Nullable String permission) {
+            this.cooldownBypass = permission;
+            return this;
+        }
+
+        public Builder messages(@NotNull String cooldown, @NotNull String confirm) {
+            this.cooldownMessage = Objects.requireNonNull(cooldown, "cooldown");
+            this.confirmMessage = Objects.requireNonNull(confirm, "confirm");
+            return this;
+        }
+
+        public Builder autoHelp() {
+            this.help = true;
+            return this;
+        }
+
+        public Builder autoHelp(int pageSize, @NotNull String header, @NotNull String line) {
+            if (pageSize < 1) {
+                throw new IllegalArgumentException("help page size must be at least 1");
+            }
+            this.help = true;
+            this.helpPageSize = pageSize;
+            this.helpHeader = Objects.requireNonNull(header, "header");
+            this.helpLine = Objects.requireNonNull(line, "line");
             return this;
         }
 

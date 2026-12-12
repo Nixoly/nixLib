@@ -1,10 +1,16 @@
 package dev.nixoly.nixlib.items;
 
+import dev.nixoly.nixlib.utils.ColorUtils;
 import dev.nixoly.nixlib.utils.Cooldown;
+import dev.nixoly.nixlib.utils.TimeUtils;
+import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -26,6 +32,13 @@ public final class CustomItem {
     private final Consumer<ItemContext> onCooldown;
     private final Cooldown<UUID> cooldowns = Cooldown.create();
     private final boolean undroppable;
+    private final int maxCharges;
+    private final String chargesLore;
+    private final Consumer<ItemContext> onDepleted;
+    private final boolean cooldownOverlay;
+    private final boolean keepOnDeath;
+    private final boolean unplaceable;
+    private final boolean uncraftable;
 
     private CustomItem(Builder builder) {
         this.id = builder.id;
@@ -38,6 +51,13 @@ public final class CustomItem {
         this.cooldown = builder.cooldown;
         this.onCooldown = builder.onCooldown;
         this.undroppable = builder.undroppable;
+        this.maxCharges = builder.maxCharges;
+        this.chargesLore = builder.chargesLore;
+        this.onDepleted = builder.onDepleted;
+        this.cooldownOverlay = builder.cooldownOverlay;
+        this.keepOnDeath = builder.keepOnDeath;
+        this.unplaceable = builder.unplaceable;
+        this.uncraftable = builder.uncraftable;
     }
 
     public static Builder builder(String id) {
@@ -64,6 +84,9 @@ public final class CustomItem {
         if (!CustomItems.key().set(stack, id)) {
             throw new IllegalStateException(stack.getType() + " cannot carry item data (" + id + ")");
         }
+        if (maxCharges > 0) {
+            setCharges(stack, maxCharges);
+        }
         return stack;
     }
 
@@ -73,6 +96,52 @@ public final class CustomItem {
 
     public boolean undroppable() {
         return undroppable;
+    }
+
+    public boolean keepOnDeath() {
+        return keepOnDeath;
+    }
+
+    public boolean unplaceable() {
+        return unplaceable;
+    }
+
+    public boolean uncraftable() {
+        return uncraftable;
+    }
+
+    public int maxCharges() {
+        return maxCharges;
+    }
+
+    public int charges(ItemStack stack) {
+        if (maxCharges <= 0) {
+            return 0;
+        }
+        Integer stored = CustomItems.chargesKey().get(stack);
+        return stored == null ? maxCharges : stored;
+    }
+
+    public void setCharges(ItemStack stack, int charges) {
+        if (maxCharges <= 0) {
+            throw new IllegalStateException(id + " has no charges");
+        }
+        int value = Math.max(0, Math.min(maxCharges, charges));
+        boolean existing = CustomItems.chargesKey().has(stack);
+        CustomItems.chargesKey().set(stack, value);
+        if (chargesLore != null) {
+            ItemMeta meta = stack.getItemMeta();
+            List<Component> lore = meta.lore() == null ? new ArrayList<>() : new ArrayList<>(meta.lore());
+            Component line = ColorUtils.translate(chargesLore.replace("{charges}", Integer.toString(value))
+                    .replace("{max}", Integer.toString(maxCharges)));
+            if (existing && !lore.isEmpty()) {
+                lore.set(lore.size() - 1, line);
+            } else {
+                lore.add(line);
+            }
+            meta.lore(lore);
+            stack.setItemMeta(meta);
+        }
     }
 
     public long cooldownRemainingMillis(Player player) {
@@ -107,6 +176,9 @@ public final class CustomItem {
         if (handler == null) {
             return;
         }
+        if (maxCharges > 0 && charges(ctx.item()) <= 0) {
+            return;
+        }
         if (cooldown != null && !cooldowns.tryAcquire(ctx.player().getUniqueId(), cooldown)) {
             if (onCooldown != null) {
                 onCooldown.accept(ctx);
@@ -114,6 +186,33 @@ public final class CustomItem {
             return;
         }
         handler.accept(ctx);
+        if (cooldown != null && cooldownOverlay) {
+            ctx.player().setCooldown(ctx.item().getType(), (int) Math.min(Integer.MAX_VALUE, TimeUtils.toTicks(cooldown)));
+        }
+        if (maxCharges > 0 && ctx.hand() != null) {
+            spendCharge(ctx);
+        }
+    }
+
+    private void spendCharge(ItemContext ctx) {
+        Player player = ctx.player();
+        ItemStack stack = player.getInventory().getItem(ctx.hand());
+        if (stack == null || CustomItems.of(stack) != this) {
+            return;
+        }
+        int left = charges(stack) - 1;
+        if (left > 0) {
+            setCharges(stack, left);
+        } else if (stack.getAmount() > 1) {
+            stack.setAmount(stack.getAmount() - 1);
+            setCharges(stack, maxCharges);
+        } else {
+            stack = null;
+        }
+        player.getInventory().setItem(ctx.hand(), stack);
+        if (left <= 0 && onDepleted != null) {
+            onDepleted.accept(ctx);
+        }
     }
 
     @Override
@@ -133,6 +232,13 @@ public final class CustomItem {
         private Duration cooldown;
         private Consumer<ItemContext> onCooldown;
         private boolean undroppable;
+        private int maxCharges;
+        private String chargesLore;
+        private Consumer<ItemContext> onDepleted;
+        private boolean cooldownOverlay;
+        private boolean keepOnDeath;
+        private boolean unplaceable;
+        private boolean uncraftable;
 
         private Builder(String id) {
             this.id = id;
@@ -179,6 +285,36 @@ public final class CustomItem {
 
         public Builder undroppable() {
             this.undroppable = true;
+            return this;
+        }
+
+        public Builder charges(int max, String loreLine, Consumer<ItemContext> onDepleted) {
+            if (max < 1) {
+                throw new IllegalArgumentException("charges must be at least 1");
+            }
+            this.maxCharges = max;
+            this.chargesLore = loreLine;
+            this.onDepleted = onDepleted;
+            return this;
+        }
+
+        public Builder cooldownOverlay() {
+            this.cooldownOverlay = true;
+            return this;
+        }
+
+        public Builder keepOnDeath() {
+            this.keepOnDeath = true;
+            return this;
+        }
+
+        public Builder unplaceable() {
+            this.unplaceable = true;
+            return this;
+        }
+
+        public Builder uncraftable() {
+            this.uncraftable = true;
             return this;
         }
 

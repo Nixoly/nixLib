@@ -4,6 +4,7 @@ import be.seeseemelk.mockbukkit.MockBukkit;
 import be.seeseemelk.mockbukkit.ServerMock;
 import be.seeseemelk.mockbukkit.entity.PlayerMock;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.AfterEach;
@@ -34,9 +35,10 @@ class ItemMatcherTest {
         ItemMatcher swords = ItemMatcher.builder()
                 .config(Map.of("material", "*_SWORD", "name-contains", "&6Excalibur", "enchants", List.of("sharpness:3")))
                 .build();
-        ItemStack good = ItemBuilder.of(Material.DIAMOND_SWORD).name("&6The Excalibur").unsafeEnchant(Enchantment.DAMAGE_ALL, 4).build();
-        ItemStack weak = ItemBuilder.of(Material.IRON_SWORD).name("Excalibur").unsafeEnchant(Enchantment.DAMAGE_ALL, 1).build();
-        ItemStack axe = ItemBuilder.of(Material.DIAMOND_AXE).name("Excalibur").unsafeEnchant(Enchantment.DAMAGE_ALL, 5).build();
+        Enchantment sharpness = Enchantment.getByKey(NamespacedKey.minecraft("sharpness"));
+        ItemStack good = ItemBuilder.of(Material.DIAMOND_SWORD).name("&6The Excalibur").unsafeEnchant(sharpness, 4).build();
+        ItemStack weak = ItemBuilder.of(Material.IRON_SWORD).name("Excalibur").unsafeEnchant(sharpness, 1).build();
+        ItemStack axe = ItemBuilder.of(Material.DIAMOND_AXE).name("Excalibur").unsafeEnchant(sharpness, 5).build();
 
         assertThat(swords.test(good)).isTrue();
         assertThat(swords.test(weak)).isFalse();

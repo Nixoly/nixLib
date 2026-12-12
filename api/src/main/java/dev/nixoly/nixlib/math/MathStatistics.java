@@ -30,6 +30,26 @@ public final class MathStatistics {
         return Math.sqrt(sumSquared / length);
     }
 
+    public static double percentile(double[] values, int length, double percent) {
+        if (length <= 0) {
+            return 0.0;
+        }
+        double[] sorted = Arrays.copyOf(values, length);
+        Arrays.sort(sorted);
+        return percentileOfSorted(sorted, length, percent);
+    }
+
+    public static double percentileOfSorted(double[] sorted, int length, double percent) {
+        if (length <= 0) {
+            return 0.0;
+        }
+        double clamped = Math.max(0.0, Math.min(100.0, percent));
+        double rank = clamped / 100.0 * (length - 1);
+        int low = (int) Math.floor(rank);
+        int high = Math.min(length - 1, low + 1);
+        return sorted[low] + (sorted[high] - sorted[low]) * (rank - low);
+    }
+
     public static double median(double[] values, int length) {
         if (length <= 0) {
             return 0.0;

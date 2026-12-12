@@ -1,13 +1,24 @@
 package dev.nixoly.nixlib.command;
 
+import dev.nixoly.nixlib.items.CustomItem;
+import dev.nixoly.nixlib.items.CustomItems;
+import dev.nixoly.nixlib.utils.SoundUtils;
 import dev.nixoly.nixlib.utils.TimeUtils;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.Registry;
+import org.bukkit.Sound;
 import org.bukkit.World;
+import org.bukkit.command.BlockCommandSender;
+import org.bukkit.enchantments.Enchantment;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.NotNull;
 
 import java.time.Duration;
@@ -15,12 +26,16 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiFunction;
 
 public final class Args {
 
     private static final List<String> BOOLEANS = List.of("true", "false");
     private static final List<String> DURATION_HINTS = List.of("30s", "5m", "1h", "1d");
+    private static final List<String> SELECTORS = List.of("@a", "@p", "@r", "@s", "*");
+    private static final List<String> RELATIVE_HINTS = List.of("~", "~1", "~-1");
     private static volatile List<String> materialNames;
 
     private Args() {
@@ -180,6 +195,204 @@ public final class Args {
                 throw problem("Not a duration (try 30s, 5m, 1h30m): " + input);
             }
         }, ctx -> DURATION_HINTS);
+    }
+
+    public enum Axis {
+        X,
+        Y,
+        Z
+    }
+
+    public static ArgumentType<List<Player>> players() {
+        return of((ctx, input) -> {
+            List<Player> out = new ArrayList<>();
+            switch (input.toLowerCase(Locale.ROOT)) {
+                case "@a", "*" -> {
+                    for (Player online : Bukkit.getOnlinePlayers()) {
+                        if (visible(ctx, online)) {
+                            out.add(online);
+                        }
+                    }
+                }
+                case "@s" -> {
+                    if (!(ctx.sender() instanceof Player self)) {
+                        throw problem("Only players can use @s");
+                    }
+                    out.add(self);
+                }
+                case "@p" -> {
+                    Player nearest = nearest(ctx);
+                    if (nearest != null) {
+                        out.add(nearest);
+                    }
+                }
+                case "@r" -> {
+                    List<String> names = visiblePlayerNames(ctx);
+                    if (!names.isEmpty()) {
+                        out.add(Bukkit.getPlayerExact(names.get(ThreadLocalRandom.current().nextInt(names.size()))));
+                    }
+                }
+                default -> {
+                    for (String name : input.split(",")) {
+                        Player player = Bukkit.getPlayerExact(name.trim());
+                        if (player == null || !visible(ctx, player)) {
+                            throw problem("Player not found: " + name.trim());
+                        }
+                        if (!out.contains(player)) {
+                            out.add(player);
+                        }
+                    }
+                }
+            }
+            if (out.isEmpty()) {
+                throw problem("No players matched " + input);
+            }
+            return out;
+        }, ctx -> {
+            List<String> names = new ArrayList<>(SELECTORS);
+            names.addAll(visiblePlayerNames(ctx));
+            return names;
+        });
+    }
+
+    public static ArgumentType<Double> coordinate(@NotNull Axis axis) {
+        return of((ctx, input) -> {
+            boolean relative = input.startsWith("~");
+            String number = relative ? input.substring(1) : input;
+            double offset;
+            try {
+                offset = number.isEmpty() ? 0D : Double.parseDouble(number);
+            } catch (NumberFormatException e) {
+                throw problem("Not a coordinate: " + input);
+            }
+            if (!Double.isFinite(offset)) {
+                throw problem("Not a coordinate: " + input);
+            }
+            if (!relative) {
+                return offset;
+            }
+            Location origin = origin(ctx);
+            if (origin == null) {
+                throw problem("Relative coordinates need a position: " + input);
+            }
+            double base = switch (axis) {
+                case X -> origin.getX();
+                case Y -> origin.getY();
+                case Z -> origin.getZ();
+            };
+            return base + offset;
+        }, ctx -> RELATIVE_HINTS);
+    }
+
+    public static ArgumentType<ItemStack> item() {
+        return of((ctx, input) -> {
+            CustomItem custom = CustomItems.get(input.toLowerCase(Locale.ROOT));
+            if (custom != null) {
+                return custom.create();
+            }
+            Material material = Material.matchMaterial(input);
+            if (material == null || material.isLegacy() || !material.isItem() || material.isAir()) {
+                throw problem("Unknown item: " + input);
+            }
+            return new ItemStack(material);
+        }, ctx -> {
+            List<String> names = new ArrayList<>(customItemIds());
+            names.addAll(materialNames());
+            return names;
+        });
+    }
+
+    public static ArgumentType<CustomItem> customItem() {
+        return of((ctx, input) -> {
+            CustomItem custom = CustomItems.get(input.toLowerCase(Locale.ROOT));
+            if (custom == null) {
+                throw problem("Unknown custom item: " + input);
+            }
+            return custom;
+        }, ctx -> customItemIds());
+    }
+
+    @SuppressWarnings("deprecation")
+    public static ArgumentType<Enchantment> enchantment() {
+        return of((ctx, input) -> {
+            NamespacedKey key = NamespacedKey.fromString(input.toLowerCase(Locale.ROOT));
+            Enchantment enchantment = key == null ? null : Registry.ENCHANTMENT.get(key);
+            if (enchantment == null) {
+                throw problem("Unknown enchantment: " + input);
+            }
+            return enchantment;
+        }, ctx -> {
+            List<String> names = new ArrayList<>();
+            for (Enchantment enchantment : Registry.ENCHANTMENT) {
+                NamespacedKey key = enchantment.getKey();
+                names.add(key.getNamespace().equals(NamespacedKey.MINECRAFT) ? key.getKey() : key.toString());
+            }
+            return names;
+        });
+    }
+
+    public static ArgumentType<Sound> sound() {
+        return of((ctx, input) -> {
+            Sound sound = SoundUtils.parseSound(input);
+            if (sound == null) {
+                throw problem("Unknown sound: " + input);
+            }
+            return sound;
+        }, null);
+    }
+
+    public static ArgumentType<UUID> uuid() {
+        return of((ctx, input) -> {
+            String text = input.length() == 32 ? input.replaceFirst(
+                    "(\\p{XDigit}{8})(\\p{XDigit}{4})(\\p{XDigit}{4})(\\p{XDigit}{4})(\\p{XDigit}{12})", "$1-$2-$3-$4-$5") : input;
+            try {
+                UUID id = UUID.fromString(text);
+                if (!id.toString().equalsIgnoreCase(text)) {
+                    throw problem("Not a UUID: " + input);
+                }
+                return id;
+            } catch (IllegalArgumentException e) {
+                throw problem("Not a UUID: " + input);
+            }
+        }, null);
+    }
+
+    private static Location origin(CommandContext ctx) {
+        if (ctx.sender() instanceof Entity entity) {
+            return entity.getLocation();
+        }
+        if (ctx.sender() instanceof BlockCommandSender block) {
+            return block.getBlock().getLocation().add(0.5, 0, 0.5);
+        }
+        return null;
+    }
+
+    private static Player nearest(CommandContext ctx) {
+        Location origin = origin(ctx);
+        if (origin == null) {
+            return null;
+        }
+        Player best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (Player online : origin.getWorld().getPlayers()) {
+            if (!visible(ctx, online)) {
+                continue;
+            }
+            double distance = online.getLocation().distanceSquared(origin);
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = online;
+            }
+        }
+        return best;
+    }
+
+    private static List<String> customItemIds() {
+        List<String> ids = new ArrayList<>();
+        for (CustomItem custom : CustomItems.all()) {
+            ids.add(custom.id());
+        }
+        return ids;
     }
 
     private static <T> ArgumentType<T> of(BiFunction<CommandContext, String, T> parser, SuggestionProvider suggestions) {
