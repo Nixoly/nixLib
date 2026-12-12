@@ -1,7 +1,10 @@
 package dev.nixoly.nixlib.display;
 
 import dev.nixoly.nixlib.utils.ColorUtils;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,6 +45,18 @@ class TextAnimationTest {
         assertThat(wave.frameCount()).isEqualTo(4);
         assertThat(plain(wave, 3)).isEqualTo("abcd");
         assertThat(wave.frame(0)).isNotEqualTo(wave.frame(1));
+    }
+
+    @Test
+    void gradientKeepsBoldAndMergesSameColour() {
+        Component bold = TextAnimation.gradientScroll("&lA B", NamedTextColor.RED, NamedTextColor.RED, 1).frame(0);
+        Component rainbow = TextAnimation.rainbow("&nab", 1).frame(0);
+
+        assertThat(bold.decoration(TextDecoration.BOLD)).isEqualTo(TextDecoration.State.TRUE);
+        assertThat(bold.children()).hasSize(1);
+        assertThat(((TextComponent) bold.children().get(0)).content()).isEqualTo("A B");
+        assertThat(rainbow.decoration(TextDecoration.UNDERLINED)).isEqualTo(TextDecoration.State.TRUE);
+        assertThat(rainbow.children()).hasSize(2);
     }
 
     private static String plain(TextAnimation animation, long tick) {

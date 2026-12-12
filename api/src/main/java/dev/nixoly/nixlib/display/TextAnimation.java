@@ -3,11 +3,15 @@ package dev.nixoly.nixlib.display;
 import dev.nixoly.nixlib.utils.ColorUtils;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.format.Style;
 import net.kyori.adventure.text.format.TextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.util.HSVLike;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 public final class TextAnimation {
@@ -65,38 +69,81 @@ public final class TextAnimation {
     }
 
     public static TextAnimation gradientScroll(String text, TextColor from, TextColor to, int ticksPerStep) {
-        String plain = ColorUtils.stripColor(ColorUtils.translate(text));
+        Component source = ColorUtils.translate(text);
+        String plain = ColorUtils.stripColor(source);
+        Style base = leadingDecorations(source, Style.empty());
         int length = Math.max(1, plain.length());
         List<Component> out = new ArrayList<>(length);
         List<Integer> durations = new ArrayList<>(length);
+        TextColor[] colors = new TextColor[plain.length()];
         for (int shift = 0; shift < length; shift++) {
-            TextComponent.Builder line = Component.text();
-            for (int i = 0; i < plain.length(); i++) {
+            for (int i = 0; i < colors.length; i++) {
                 double phase = ((i + shift) % length) / (double) length;
-                double wave = phase < 0.5 ? phase * 2 : (1 - phase) * 2;
-                line.append(Component.text(plain.charAt(i), lerp(from, to, wave)));
+                colors[i] = lerp(from, to, phase < 0.5 ? phase * 2 : (1 - phase) * 2);
             }
-            out.add(line.build());
+            out.add(paint(plain, base, colors));
             durations.add(ticksPerStep);
         }
         return new TextAnimation(out, durations);
     }
 
     public static TextAnimation rainbow(String text, int ticksPerStep) {
-        String plain = ColorUtils.stripColor(ColorUtils.translate(text));
+        Component source = ColorUtils.translate(text);
+        String plain = ColorUtils.stripColor(source);
+        Style base = leadingDecorations(source, Style.empty());
         int length = Math.max(1, plain.length());
         List<Component> out = new ArrayList<>(length);
         List<Integer> durations = new ArrayList<>(length);
+        TextColor[] colors = new TextColor[plain.length()];
         for (int shift = 0; shift < length; shift++) {
-            TextComponent.Builder line = Component.text();
-            for (int i = 0; i < plain.length(); i++) {
-                float hue = ((i + shift) % length) / (float) length;
-                line.append(Component.text(plain.charAt(i), TextColor.color(HSVLike.hsvLike(hue, 0.85F, 1F))));
+            for (int i = 0; i < colors.length; i++) {
+                colors[i] = TextColor.color(HSVLike.hsvLike(((i + shift) % length) / (float) length, 0.85F, 1F));
             }
-            out.add(line.build());
+            out.add(paint(plain, base, colors));
             durations.add(ticksPerStep);
         }
         return new TextAnimation(out, durations);
+    }
+
+    private static Component paint(String plain, Style base, TextColor[] colors) {
+        boolean visibleSpaces = base.hasDecoration(TextDecoration.UNDERLINED) || base.hasDecoration(TextDecoration.STRIKETHROUGH);
+        TextComponent.Builder line = Component.text().style(base);
+        StringBuilder run = new StringBuilder();
+        TextColor runColor = null;
+        for (int i = 0; i < colors.length; i++) {
+            char c = plain.charAt(i);
+            TextColor color = c == ' ' && !visibleSpaces && runColor != null ? runColor : colors[i];
+            if (run.length() > 0 && !color.equals(runColor)) {
+                line.append(Component.text(run.toString(), runColor));
+                run.setLength(0);
+            }
+            runColor = color;
+            run.append(c);
+        }
+        if (run.length() > 0) {
+            line.append(Component.text(run.toString(), runColor));
+        }
+        return line.build();
+    }
+
+    private static Style leadingDecorations(Component component, Style inherited) {
+        Style style = inherited.merge(component.style());
+        if (component instanceof TextComponent text && !text.content().isEmpty()) {
+            Map<TextDecoration, TextDecoration.State> set = new EnumMap<>(TextDecoration.class);
+            style.decorations().forEach((decoration, state) -> {
+                if (state != TextDecoration.State.NOT_SET) {
+                    set.put(decoration, state);
+                }
+            });
+            return Style.style().decorations(set).build();
+        }
+        for (Component child : component.children()) {
+            Style found = leadingDecorations(child, style);
+            if (!found.isEmpty()) {
+                return found;
+            }
+        }
+        return Style.empty();
     }
 
     public Component frame(long tick) {

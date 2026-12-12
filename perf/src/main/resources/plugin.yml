@@ -1,0 +1,4 @@
+name: NixPerf
+main: dev.nixoly.nixlib.perf.PerfPlugin
+version: 1.0.0
+api-version: '1.20'
