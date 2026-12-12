@@ -157,7 +157,7 @@ public final class RegionIndex<T> {
                 lists.forEach((key, list) -> chunks.put(key, list.toArray(new Region[0])));
             }
             List<Region<T>> large = largeLists.getOrDefault(world, List.of());
-            worlds.put(world, new WorldIndex<>(chunks, large.toArray(new Region[0])));
+            worlds.put(world, new WorldIndex<>(new ChunkTable<>(chunks), large.toArray(new Region[0])));
         }
         snapshot = new Snapshot<>(worlds, regions.toArray(new Region[0]), regions.size());
     }
@@ -165,7 +165,7 @@ public final class RegionIndex<T> {
     private record Region<T>(Cuboid area, T value) {
     }
 
-    private record WorldIndex<T>(Map<Long, Region<T>[]> chunks, Region<T>[] large) {
+    private record WorldIndex<T>(ChunkTable<Region<T>[]> chunks, Region<T>[] large) {
     }
 
     private record Snapshot<T>(Map<String, WorldIndex<T>> worlds, Region<T>[] all, int size) {
