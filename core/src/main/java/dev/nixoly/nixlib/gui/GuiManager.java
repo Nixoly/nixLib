@@ -111,8 +111,14 @@ public final class GuiManager implements Listener {
         }
         Gui gui = Gui.from(event.getInventory());
         if (gui == null) return;
-        gui.handleClose(event);
+        try {
+            gui.handleClose(event);
+        } finally {
+            afterClose(event, gui, playerId);
+        }
+    }
 
+    private void afterClose(InventoryCloseEvent event, Gui gui, UUID playerId) {
         boolean suppressed = GuiNavigation.consumeSuppressBack(playerId);
         if (GuiNavigation.isTransitioning(playerId) || !(event.getPlayer() instanceof Player player)) return;
 

@@ -99,4 +99,17 @@ class CountdownTest {
     void rejectsNonPositiveLength() {
         assertThatThrownBy(() -> Countdown.seconds(0)).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void brokenTickHandlerStillCountsDown() {
+        Countdown countdown = Countdown.seconds(2)
+                .onTick(left -> {
+                    throw new IllegalStateException("broken");
+                })
+                .start();
+
+        assertThatThrownBy(() -> server.getScheduler().performTicks(1)).hasMessage("broken");
+
+        assertThat(countdown.remaining()).isEqualTo(1);
+    }
 }

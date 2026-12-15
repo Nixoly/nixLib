@@ -68,7 +68,10 @@ public final class EventBus {
     }
 
     public <T> T post(T event) {
-        Listener[] targets = dispatch.computeIfAbsent(event.getClass(), this::resolve);
+        Listener[] targets = dispatch.get(event.getClass());
+        if (targets == null) {
+            targets = resolve(event.getClass());
+        }
         for (Listener listener : targets) {
             if (event instanceof Cancellable c && c.isCancelled() && !listener.receiveCancelled) continue;
             try {
@@ -123,9 +126,11 @@ public final class EventBus {
                     matched.addAll(list);
                 }
             }
+            matched.sort(ORDER);
+            Listener[] resolved = matched.toArray(new Listener[0]);
+            dispatch.put(eventType, resolved);
+            return resolved;
         }
-        matched.sort(ORDER);
-        return matched.toArray(new Listener[0]);
     }
 
     private static Set<Class<?>> hierarchy(Class<?> type) {

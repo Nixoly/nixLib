@@ -271,4 +271,30 @@ class PlayerDataStoreTest {
 
         assertThat(fast).containsExactly(1);
     }
+
+    @Test
+    void failedSaveOnUnloadKeepsTheValueUntilItIsWritten() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        store = PlayerDataStore.<int[]>builder("flaky-unload")
+                .loader(id -> new int[]{0})
+                .saver((id, value) -> {
+                    if (attempts.incrementAndGet() == 1) {
+                        throw new IllegalStateException("database down");
+                    }
+                    disk.put(id, value[0]);
+                })
+                .flushEvery(Duration.ZERO)
+                .logger(QUIET)
+                .build();
+        UUID id = UUID.randomUUID();
+        store.load(id).get(2, TimeUnit.SECONDS);
+        store.modify(id, v -> v[0] = 6);
+
+        store.unload(id).get(2, TimeUnit.SECONDS);
+        assertThat(store.isLoaded(id)).isTrue();
+
+        store.flush().get(2, TimeUnit.SECONDS);
+        assertThat(disk).containsEntry(id, 6);
+        assertThat(store.isLoaded(id)).isFalse();
+    }
 }

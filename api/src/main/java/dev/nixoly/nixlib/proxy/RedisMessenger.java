@@ -2,13 +2,10 @@ package dev.nixoly.nixlib.proxy;
 
 import dev.nixoly.nixlib.NixLib;
 import dev.nixoly.nixlib.events.Subscription;
-import redis.clients.jedis.DefaultJedisClientConfig;
+import dev.nixoly.nixlib.utils.LogThrottle;
 import redis.clients.jedis.HostAndPort;
-import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisClientConfig;
 import redis.clients.jedis.JedisPooled;
-import redis.clients.jedis.JedisPubSub;
-import redis.clients.jedis.exceptions.JedisException;
 
 import java.time.Duration;
 import java.util.List;
@@ -26,38 +23,25 @@ public final class RedisMessenger implements AutoCloseable {
 
     private final String serverId;
     private final String prefix;
-    private final HostAndPort address;
-    private final JedisClientConfig config;
-    private final Duration reconnectDelay;
     private final boolean receiveOwn;
     private final Executor delivery;
     private final Executor publisher;
     private final JedisPooled pool;
     private final Map<String, List<BiConsumer<String, String>>> listeners = new ConcurrentHashMap<>();
-    private final Thread subscriber;
-    private final PubSub pubSub = new PubSub();
-    private volatile boolean running = true;
-    private volatile boolean connected;
+    private final RedisSubscriber subscriber;
 
     private RedisMessenger(Builder builder) {
         this.serverId = builder.serverId;
         this.prefix = builder.prefix + ":";
-        this.address = new HostAndPort(builder.host, builder.port);
-        DefaultJedisClientConfig.Builder client = DefaultJedisClientConfig.builder()
-                .timeoutMillis((int) builder.timeout.toMillis())
-                .database(builder.database)
-                .clientName(builder.prefix + "-" + serverId);
-        if (builder.password != null) {
-            client.user(builder.user).password(builder.password);
-        }
-        this.config = client.ssl(builder.ssl).build();
-        this.reconnectDelay = builder.reconnectDelay;
         this.receiveOwn = builder.receiveOwn;
         this.delivery = builder.delivery;
         this.publisher = builder.publisher;
-        this.pool = new JedisPooled(address, config);
-        this.subscriber = new Thread(this::subscribeLoop, builder.prefix + "-redis-subscriber");
-        subscriber.setDaemon(true);
+        RedisOptions options = builder.options;
+        JedisClientConfig client = options.client(builder.prefix + "-" + serverId);
+        this.pool = new JedisPooled(options.address, client);
+        LogThrottle log = new LogThrottle(NixLib.logger(), Duration.ofMinutes(1));
+        this.subscriber = new RedisSubscriber(builder.prefix + "-redis-subscriber", options, client, prefix + "*", true, this::receive,
+                reason -> log.warn("lost", "Redis subscriber lost its connection to " + options.address + ", reconnecting: " + reason));
         subscriber.start();
     }
 
@@ -70,7 +54,7 @@ public final class RedisMessenger implements AutoCloseable {
     }
 
     public boolean connected() {
-        return connected;
+        return subscriber.connected();
     }
 
     public Subscription listen(String channel, BiConsumer<String, String> handler) {
@@ -88,42 +72,8 @@ public final class RedisMessenger implements AutoCloseable {
 
     @Override
     public void close() {
-        running = false;
-        if (pubSub.isSubscribed()) {
-            try {
-                pubSub.punsubscribe();
-            } catch (JedisException ignored) {
-                subscriber.interrupt();
-            }
-        }
-        subscriber.interrupt();
+        subscriber.close();
         pool.close();
-    }
-
-    private void subscribeLoop() {
-        boolean warned = false;
-        while (running) {
-            try (Jedis jedis = new Jedis(address, config)) {
-                warned = false;
-                jedis.psubscribe(pubSub, prefix + "*");
-            } catch (JedisException e) {
-                if (running && !warned) {
-                    NixLib.logger().log(Level.WARNING, "Redis subscriber lost its connection to " + address
-                            + ", retrying every " + reconnectDelay.toSeconds() + "s: " + e.getMessage());
-                    warned = true;
-                }
-            } finally {
-                connected = false;
-            }
-            if (!running) {
-                return;
-            }
-            try {
-                Thread.sleep(reconnectDelay.toMillis());
-            } catch (InterruptedException e) {
-                return;
-            }
-        }
     }
 
     private void receive(String wireChannel, String message) {
@@ -175,29 +125,10 @@ public final class RedisMessenger implements AutoCloseable {
         return channel;
     }
 
-    private final class PubSub extends JedisPubSub {
-        @Override
-        public void onPSubscribe(String pattern, int subscribedChannels) {
-            connected = true;
-        }
-
-        @Override
-        public void onPMessage(String pattern, String channel, String message) {
-            receive(channel, message);
-        }
-    }
-
     public static final class Builder {
 
         private final String prefix;
-        private String host = "localhost";
-        private int port = 6379;
-        private String user;
-        private String password;
-        private int database;
-        private boolean ssl;
-        private Duration timeout = Duration.ofSeconds(5);
-        private Duration reconnectDelay = Duration.ofSeconds(5);
+        private final RedisOptions options = new RedisOptions();
         private String serverId = UUID.randomUUID().toString();
         private boolean receiveOwn;
         private Executor delivery;
@@ -211,8 +142,7 @@ public final class RedisMessenger implements AutoCloseable {
         }
 
         public Builder address(String host, int port) {
-            this.host = Objects.requireNonNull(host, "host");
-            this.port = port;
+            options.address = new HostAndPort(Objects.requireNonNull(host, "host"), port);
             return this;
         }
 
@@ -221,31 +151,32 @@ public final class RedisMessenger implements AutoCloseable {
         }
 
         public Builder credentials(String user, String password) {
-            this.user = user;
-            this.password = password == null || password.isEmpty() ? null : password;
+            options.credentials(user, password);
             return this;
         }
 
         public Builder database(int database) {
-            this.database = database;
+            options.database = database;
             return this;
         }
 
         public Builder ssl(boolean ssl) {
-            this.ssl = ssl;
+            options.ssl = ssl;
             return this;
         }
 
         public Builder timeout(Duration timeout) {
-            this.timeout = timeout;
+            options.timeout(timeout);
             return this;
         }
 
         public Builder reconnectDelay(Duration delay) {
-            if (delay.isNegative() || delay.isZero()) {
-                throw new IllegalArgumentException("reconnect delay must be positive");
-            }
-            this.reconnectDelay = delay;
+            options.reconnectDelay(delay, options.maxReconnectDelay);
+            return this;
+        }
+
+        public Builder keepAlive(Duration interval) {
+            options.keepAlive(interval);
             return this;
         }
 

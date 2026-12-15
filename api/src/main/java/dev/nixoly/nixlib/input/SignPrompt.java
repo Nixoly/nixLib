@@ -5,6 +5,7 @@ import dev.nixoly.nixlib.events.Events;
 import dev.nixoly.nixlib.events.Subscription;
 import dev.nixoly.nixlib.scheduler.ScheduledTask;
 import dev.nixoly.nixlib.utils.ColorUtils;
+import dev.nixoly.nixlib.utils.ReflectionUtils;
 import dev.nixoly.nixlib.utils.TimeUtils;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Location;
@@ -12,8 +13,10 @@ import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.block.sign.Side;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Cancellable;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.block.SignChangeEvent;
+import org.bukkit.event.player.PlayerEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 
 import java.lang.reflect.InvocationTargetException;
@@ -34,6 +37,7 @@ public final class SignPrompt {
     private static final Map<UUID, Pending> OPEN = new ConcurrentHashMap<>();
     private static final Object LOCK = new Object();
     private static Subscription signListener;
+    private static Subscription virtualSignListener;
     private static Subscription quitListener;
 
     static {
@@ -42,7 +46,7 @@ public final class SignPrompt {
         try {
             Class<?> positionType = Class.forName("io.papermc.paper.math.Position");
             position = positionType.getMethod("block", int.class, int.class, int.class);
-            open = Player.class.getMethod("openVirtualSign", positionType, Side.class);
+            open = Player.class.getMethod("openVirtualSign", positionType, Class.forName("org.bukkit.block.sign.Side"));
         } catch (ClassNotFoundException | NoSuchMethodException e) {
             open = null;
         }
@@ -67,23 +71,49 @@ public final class SignPrompt {
         }
         synchronized (LOCK) {
             close(signListener);
+            close(virtualSignListener);
             close(quitListener);
             signListener = null;
+            virtualSignListener = null;
             quitListener = null;
         }
     }
 
     private static void onSign(SignChangeEvent event) {
         Pending pending = OPEN.get(event.getPlayer().getUniqueId());
-        if (pending == null || !pending.at(event.getBlock())) {
-            return;
+        Block block = event.getBlock();
+        if (pending != null && block.getWorld().equals(pending.location.getWorld())
+                && pending.at(block.getX(), block.getY(), block.getZ())) {
+            event.setCancelled(true);
+            pending.answer(event.lines());
         }
-        event.setCancelled(true);
-        List<String> lines = new ArrayList<>(4);
-        for (Component line : event.lines()) {
-            lines.add(ColorUtils.stripColor(line));
+    }
+
+    private static Subscription listenVirtual() {
+        try {
+            Class<? extends PlayerEvent> type = Class.forName("io.papermc.paper.event.packet.UncheckedSignChangeEvent")
+                    .asSubclass(PlayerEvent.class);
+            Method position = type.getMethod("getEditedBlockPosition");
+            Method lines = type.getMethod("lines");
+            Method x = position.getReturnType().getMethod("blockX");
+            Method y = position.getReturnType().getMethod("blockY");
+            Method z = position.getReturnType().getMethod("blockZ");
+            return Events.listen(type).priority(EventPriority.LOWEST).handler(event -> {
+                Pending pending = OPEN.get(event.getPlayer().getUniqueId());
+                if (pending == null) {
+                    return;
+                }
+                Object at = ReflectionUtils.invokeUnchecked(position, event);
+                if (!pending.at(ReflectionUtils.<Integer>invokeUnchecked(x, at), ReflectionUtils.<Integer>invokeUnchecked(y, at),
+                        ReflectionUtils.<Integer>invokeUnchecked(z, at))) {
+                    return;
+                }
+                ((Cancellable) event).setCancelled(true);
+                pending.answer(ReflectionUtils.invokeUnchecked(lines, event));
+            });
+        } catch (ClassNotFoundException | NoSuchMethodException e) {
+            return null;
         }
-        pending.finish(lines, null);
     }
 
     private static void onQuit(PlayerQuitEvent event) {
@@ -97,6 +127,7 @@ public final class SignPrompt {
         synchronized (LOCK) {
             if (signListener == null || !signListener.active()) {
                 signListener = Events.listen(SignChangeEvent.class).priority(EventPriority.LOWEST).handler(SignPrompt::onSign);
+                virtualSignListener = listenVirtual();
                 quitListener = Events.listen(PlayerQuitEvent.class).priority(EventPriority.MONITOR).handler(SignPrompt::onQuit);
             }
         }
@@ -123,9 +154,16 @@ public final class SignPrompt {
             this.onCancel = onCancel;
         }
 
-        boolean at(Block block) {
-            return block.getX() == location.getBlockX() && block.getY() == location.getBlockY()
-                    && block.getZ() == location.getBlockZ() && block.getWorld().equals(location.getWorld());
+        boolean at(int x, int y, int z) {
+            return x == location.getBlockX() && y == location.getBlockY() && z == location.getBlockZ();
+        }
+
+        void answer(List<Component> lines) {
+            List<String> text = new ArrayList<>(4);
+            for (Component line : lines) {
+                text.add(ColorUtils.stripColor(line));
+            }
+            finish(text, null);
         }
 
         void finish(List<String> lines, ChatPrompt.Reason reason) {

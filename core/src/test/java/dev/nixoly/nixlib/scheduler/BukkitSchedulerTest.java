@@ -184,4 +184,14 @@ class BukkitSchedulerTest {
 
         assertThat(scheduler.trackedCount()).isLessThan(150);
     }
+
+    @Test
+    void delayedEntityTaskIsSkippedOnceTheEntityLeft() {
+        AtomicInteger n = new AtomicInteger();
+        var player = server.addPlayer();
+        scheduler.runForLater(player, n::incrementAndGet, 3);
+        player.disconnect();
+        server.getScheduler().performTicks(5);
+        assertThat(n).hasValue(0);
+    }
 }

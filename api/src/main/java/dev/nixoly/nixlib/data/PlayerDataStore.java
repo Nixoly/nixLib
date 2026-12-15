@@ -140,13 +140,15 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     public CompletableFuture<T> edit(UUID id, Consumer<T> change) {
         Objects.requireNonNull(change, "change");
         boolean retained = isLoaded(id);
-        return load(id).thenApply(value -> {
-            change.accept(value);
-            markDirty(id);
+        return load(id).thenCompose(value -> {
+            Entry<T> entry = entries.get(id);
+            if (entry == null || entry.value != value || !apply(entry, value, change)) {
+                return edit(id, change);
+            }
             if (!retained && (Bukkit.getServer() == null || Bukkit.getPlayer(id) == null)) {
                 unload(id);
             }
-            return value;
+            return CompletableFuture.completedFuture(value);
         });
     }
 
@@ -160,12 +162,18 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     public boolean modify(UUID id, Consumer<T> change) {
         Entry<T> entry = entries.get(id);
         T value = entry == null ? null : entry.value;
-        if (value == null) {
-            return false;
+        return value != null && apply(entry, value, change);
+    }
+
+    private static <T> boolean apply(Entry<T> entry, T value, Consumer<T> change) {
+        synchronized (entry) {
+            if (entry.removed) {
+                return false;
+            }
+            change.accept(value);
+            entry.changes.incrementAndGet();
+            return true;
         }
-        change.accept(value);
-        entry.changes.incrementAndGet();
-        return true;
     }
 
     public CompletableFuture<Void> unload(UUID id) {
@@ -178,19 +186,27 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         }
         CompletableFuture<Void> done = new CompletableFuture<>();
         submit(worker, () -> {
-            try {
-                saveIfDirty(id, entry);
-            } finally {
-                synchronized (entry) {
-                    if (entry.released && !entry.removed) {
-                        entry.removed = true;
-                        entries.remove(id, entry);
-                    }
-                }
-            }
+            boolean settled;
+            do {
+                settled = !saveIfDirty(id, entry) || release(id, entry);
+            } while (!settled);
             done.complete(null);
         }, done);
         return done;
+    }
+
+    private boolean release(UUID id, Entry<T> entry) {
+        synchronized (entry) {
+            if (!entry.released || entry.removed) {
+                return true;
+            }
+            if (entry.value != null && entry.changes.get() != entry.saved) {
+                return false;
+            }
+            entry.removed = true;
+            entries.remove(id, entry);
+            return true;
+        }
     }
 
     public void discard(UUID id) {
@@ -254,12 +270,14 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     private void flushNow() {
         Map<UUID, T> dirty = new LinkedHashMap<>();
         Map<UUID, Long> versions = new LinkedHashMap<>();
+        Map<UUID, Entry<T>> sources = new LinkedHashMap<>();
         for (Map.Entry<UUID, Entry<T>> e : entries.entrySet()) {
             Entry<T> entry = e.getValue();
             long version = entry.changes.get();
             if (entry.value != null && version != entry.saved) {
                 dirty.put(e.getKey(), entry.value);
                 versions.put(e.getKey(), version);
+                sources.put(e.getKey(), entry);
             }
         }
         if (dirty.isEmpty()) {
@@ -272,23 +290,24 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             return;
         }
         versions.forEach((id, version) -> {
-            Entry<T> entry = entries.get(id);
-            if (entry != null) {
-                entry.saved = version;
-            }
+            Entry<T> entry = sources.get(id);
+            entry.saved = version;
+            release(id, entry);
         });
     }
 
-    private void saveIfDirty(UUID id, Entry<T> entry) {
+    private boolean saveIfDirty(UUID id, Entry<T> entry) {
         long version = entry.changes.get();
         if (entry.value == null || version == entry.saved) {
-            return;
+            return true;
         }
         try {
             saver.save(id, entry.value);
             entry.saved = version;
+            return true;
         } catch (Throwable error) {
             report("Saving " + id + " failed", error);
+            return false;
         }
     }
 
@@ -349,7 +368,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         public void onPreLoginResult(AsyncPlayerPreLoginEvent event) {
             if (event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED
                     && Bukkit.getPlayer(event.getUniqueId()) == null) {
-                discard(event.getUniqueId());
+                unload(event.getUniqueId());
             }
         }
 

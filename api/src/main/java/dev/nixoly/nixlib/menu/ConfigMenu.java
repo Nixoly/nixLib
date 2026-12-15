@@ -192,11 +192,11 @@ public final class ConfigMenu {
         }
     }
 
-    private static ClickActions actions(Map<?, ?> section) {
-        Object list = section.get("actions");
-        if (list instanceof List<?>) {
-            return ClickActions.parse(Map.of("all", list));
+    static ClickActions actions(Map<?, ?> section) {
+        Object raw = section.get("actions");
+        if (raw instanceof List<?>) {
+            return ClickActions.parse(Map.of("all", raw));
         }
-        return ClickActions.parse(section.get("click-actions"));
+        return ClickActions.parse(raw instanceof Map<?, ?> ? raw : section.get("click-actions"));
     }
 }

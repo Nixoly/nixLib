@@ -6,12 +6,10 @@ import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.format.Style;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
-import net.kyori.adventure.util.HSVLike;
 
+import java.awt.Color;
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 public final class TextAnimation {
@@ -97,12 +95,16 @@ public final class TextAnimation {
         TextColor[] colors = new TextColor[plain.length()];
         for (int shift = 0; shift < length; shift++) {
             for (int i = 0; i < colors.length; i++) {
-                colors[i] = TextColor.color(HSVLike.hsvLike(((i + shift) % length) / (float) length, 0.85F, 1F));
+                colors[i] = hue(((i + shift) % length) / (float) length);
             }
             out.add(paint(plain, base, colors));
             durations.add(ticksPerStep);
         }
         return new TextAnimation(out, durations);
+    }
+
+    private static TextColor hue(float hue) {
+        return TextColor.color(Color.HSBtoRGB(hue, 0.85F, 1F) & 0xFFFFFF);
     }
 
     private static Component paint(String plain, Style base, TextColor[] colors) {
@@ -129,13 +131,13 @@ public final class TextAnimation {
     private static Style leadingDecorations(Component component, Style inherited) {
         Style style = inherited.merge(component.style());
         if (component instanceof TextComponent text && !text.content().isEmpty()) {
-            Map<TextDecoration, TextDecoration.State> set = new EnumMap<>(TextDecoration.class);
+            Style.Builder set = Style.style();
             style.decorations().forEach((decoration, state) -> {
                 if (state != TextDecoration.State.NOT_SET) {
-                    set.put(decoration, state);
+                    set.decoration(decoration, state);
                 }
             });
-            return Style.style().decorations(set).build();
+            return set.build();
         }
         for (Component child : component.children()) {
             Style found = leadingDecorations(child, style);

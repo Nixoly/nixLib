@@ -34,6 +34,8 @@ public final class NameCache implements AutoCloseable {
 
     private static final Pattern ID = Pattern.compile("\"id\"\\s*:\\s*\"([0-9a-fA-F]{32})\"");
     private static final Pattern NAME = Pattern.compile("\"name\"\\s*:\\s*\"([A-Za-z0-9_]{1,16})\"");
+    private static final Pattern MOJANG_NAME = Pattern.compile("[A-Za-z0-9_]{1,16}");
+    private static final NameRow UNAVAILABLE = new NameRow(new UUID(0L, 0L), "", "", 0L);
     private static final String MISSING = "";
 
     private final RecordTable<NameRow> table;
@@ -116,7 +118,10 @@ public final class NameCache implements AutoCloseable {
                     return row.id();
                 }
             }
-            NameRow fetched = mojang ? fetch(profileUrl + name, null) : null;
+            NameRow fetched = mojang && MOJANG_NAME.matcher(name).matches() ? fetch(profileUrl + name, null) : null;
+            if (fetched == UNAVAILABLE) {
+                return null;
+            }
             if (fetched == null) {
                 notFound.put("n:" + lower, MISSING);
                 return null;
@@ -145,6 +150,9 @@ public final class NameCache implements AutoCloseable {
                 }
             }
             NameRow fetched = mojang ? fetch(sessionUrl + id.toString().replace("-", ""), id) : null;
+            if (fetched == UNAVAILABLE) {
+                return null;
+            }
             if (fetched == null) {
                 notFound.put("u:" + id, MISSING);
                 return null;
@@ -180,7 +188,11 @@ public final class NameCache implements AutoCloseable {
         HttpRequest request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(5)).GET().build();
         try {
             HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200) {
+            int status = response.statusCode();
+            if (status == 429 || status >= 500) {
+                return UNAVAILABLE;
+            }
+            if (status != 200) {
                 return null;
             }
             Matcher id = ID.matcher(response.body());
@@ -195,10 +207,10 @@ public final class NameCache implements AutoCloseable {
             return new NameRow(uuid, name.group(1), name.group(1).toLowerCase(Locale.ROOT), System.currentTimeMillis());
         } catch (IOException e) {
             NixLib.logger().fine("Mojang lookup failed for " + url + ": " + e.getMessage());
-            return null;
+            return UNAVAILABLE;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return null;
+            return UNAVAILABLE;
         }
     }
 

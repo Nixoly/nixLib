@@ -3,6 +3,8 @@ package dev.nixoly.nixlib.collection;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -79,5 +81,58 @@ class ExpiringCacheTest {
         now.addAndGet(Duration.ofSeconds(2).toNanos());
 
         assertThat(cache.purge()).isEqualTo(2);
+    }
+
+    @Test
+    void putIfAbsentClaimsAKeyUntilItExpires() {
+        ExpiringCache<String, Integer> cache = ExpiringCache.builder()
+                .expireAfterWrite(Duration.ofSeconds(30))
+                .build(now::get);
+
+        assertThat(cache.putIfAbsent("ban", 1)).isNull();
+        assertThat(cache.putIfAbsent("ban", 2)).isEqualTo(1);
+        now.addAndGet(Duration.ofSeconds(30).toNanos());
+        assertThat(cache.putIfAbsent("ban", 3)).isNull();
+        assertThat(cache.get("ban")).isEqualTo(3);
+    }
+
+    @Test
+    void entriesCanHaveTheirOwnLifetime() {
+        ExpiringCache<String, Integer> cache = ExpiringCache.builder()
+                .expireAfterWrite(Duration.ofSeconds(1))
+                .build(now::get);
+        cache.put("short", 1);
+        cache.put("long", 2, Duration.ofSeconds(10));
+        now.addAndGet(Duration.ofSeconds(5).toNanos());
+
+        assertThat(cache.get("short")).isNull();
+        assertThat(cache.get("long")).isEqualTo(2);
+    }
+
+    @Test
+    void removeIfSeesKeysAndValues() {
+        ExpiringCache<String, Integer> cache = ExpiringCache.builder().build(now::get);
+        cache.put("a", 1);
+        cache.put("b", 2);
+
+        assertThat(cache.removeIf((key, value) -> key.equals("a") || value == 5)).isEqualTo(1);
+        assertThat(cache.get("b")).isEqualTo(2);
+    }
+
+    @Test
+    void evictionListenerSkipsExplicitRemovals() {
+        List<String> evicted = new ArrayList<>();
+        ExpiringCache<String, Integer> cache = ExpiringCache.builder()
+                .expireAfterWrite(Duration.ofSeconds(1))
+                .maxSize(2)
+                .build(now::get, (String key, Integer value) -> evicted.add(key + value));
+        cache.put("a", 1);
+        cache.put("b", 2);
+        cache.put("c", 3);
+        cache.invalidate("b");
+        now.addAndGet(Duration.ofSeconds(1).toNanos());
+        cache.get("c");
+
+        assertThat(evicted).containsExactly("a1", "c3");
     }
 }

@@ -1,5 +1,6 @@
 package dev.nixoly.nixlib.items;
 
+import dev.nixoly.nixlib.NixLib;
 import dev.nixoly.nixlib.collection.ExpiringCache;
 import dev.nixoly.nixlib.utils.ColorUtils;
 import dev.nixoly.nixlib.utils.Warnings;
@@ -289,7 +290,7 @@ public final class ConfigItem {
             String[] parts = entry.split(":");
             PotionEffectType type = PotionEffectType.getByName(parts[0].trim().toUpperCase(Locale.ROOT));
             if (type == null) {
-                type = PotionEffectType.getByKey(NamespacedKey.fromString(parts[0].trim().toLowerCase(Locale.ROOT)));
+                type = keyedEffect(parts[0].trim().toLowerCase(Locale.ROOT));
             }
             if (type == null) {
                 Warnings.once("config-item:effect:" + parts[0], "Unknown potion effect '" + parts[0] + "' in item config.");
@@ -301,6 +302,14 @@ public final class ConfigItem {
             int ticks = seconds == null ? 600 : Math.max(1, seconds) * 20;
             potion.addCustomEffect(new PotionEffect(type, ticks, amplifier), true);
         }
+    }
+
+    private static PotionEffectType keyedEffect(String name) {
+        NamespacedKey key = NamespacedKey.fromString(name);
+        if (key == null || (NixLib.isBootstrapped() && !NixLib.get().capabilities().supportsKeyedEffects())) {
+            return null;
+        }
+        return PotionEffectType.getByKey(key);
     }
 
     private static void applyPdc(ItemMeta meta, Object raw) {

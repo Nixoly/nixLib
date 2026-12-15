@@ -170,10 +170,17 @@ public final class Expression {
                 case "tan" -> Math.tan(a);
                 case "signum" -> Math.signum(a);
                 case "clamp" -> Math.max(args[1].eval(vars), Math.min(args[2].eval(vars), a));
-                case "random" -> args.length == 0
-                        ? ThreadLocalRandom.current().nextDouble()
-                        : a + ThreadLocalRandom.current().nextDouble() * (args[1].eval(vars) - a);
+                case "random" -> random(vars, a);
                 default -> throw new IllegalStateException(name);
+            };
+        }
+
+        private double random(double[] vars, double first) {
+            double roll = ThreadLocalRandom.current().nextDouble();
+            return switch (args.length) {
+                case 0 -> roll;
+                case 1 -> roll * first;
+                default -> first + roll * (args[1].eval(vars) - first);
             };
         }
 

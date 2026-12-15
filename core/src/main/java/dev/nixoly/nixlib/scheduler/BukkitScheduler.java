@@ -15,22 +15,6 @@ import java.util.function.Supplier;
 
 public final class BukkitScheduler implements Scheduler {
 
-    private static final ScheduledTask CANCELLED = new ScheduledTask() {
-        @Override
-        public void cancel() {
-        }
-
-        @Override
-        public boolean isCancelled() {
-            return true;
-        }
-
-        @Override
-        public boolean isRunning() {
-            return false;
-        }
-    };
-
     private static final int PRUNE_THRESHOLD = 128;
 
     private final Plugin plugin;
@@ -114,7 +98,11 @@ public final class BukkitScheduler implements Scheduler {
 
     @Override
     public ScheduledTask runForLater(Entity entity, Runnable task, long delayTicks) {
-        return runGlobalLater(task, delayTicks);
+        return runGlobalLater(() -> {
+            if (attached(entity)) {
+                task.run();
+            }
+        }, delayTicks);
     }
 
     @Override
@@ -154,12 +142,12 @@ public final class BukkitScheduler implements Scheduler {
 
     private ScheduledTask schedule(Supplier<ScheduledTask> scheduling) {
         if (plugin == null || !plugin.isEnabled()) {
-            return CANCELLED;
+            return ScheduledTask.CANCELLED;
         }
         try {
             return scheduling.get();
         } catch (IllegalPluginAccessException disabledMeanwhile) {
-            return CANCELLED;
+            return ScheduledTask.CANCELLED;
         }
     }
 
@@ -168,6 +156,7 @@ public final class BukkitScheduler implements Scheduler {
             tracked.removeIf(BukkitWrapper::isCancelled);
         }
         tracked.add(wrapper);
+        if (wrapper.isCancelled()) tracked.remove(wrapper);
         return wrapper;
     }
 

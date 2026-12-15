@@ -74,6 +74,10 @@ public final class ConfigWatcher implements AutoCloseable {
         return register(file, config::reload, () -> config.loadAsync(file, afterReload));
     }
 
+    public ConfigWatcher watch(ConfigFile config) {
+        return register(config.file(), config::reload, config::reloadAsync);
+    }
+
     public ConfigWatcher watch(Path path, Runnable reload) {
         Objects.requireNonNull(reload, "reload");
         return register(path, reload, null);

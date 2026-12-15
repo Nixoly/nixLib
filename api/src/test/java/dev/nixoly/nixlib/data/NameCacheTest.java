@@ -111,4 +111,26 @@ class NameCacheTest {
             out.write(bytes);
         }
     }
+
+    @Test
+    void outagesAreNotRememberedAsMisses() throws Exception {
+        mojang.removeContext("/profile/");
+        mojang.createContext("/profile/", exchange -> {
+            if (requests.incrementAndGet() == 1) {
+                reply(exchange, 503, "");
+            } else {
+                reply(exchange, 200, "{\"id\":\"069a79f444e94726a5befca90e38aaf5\",\"name\":\"Notch\"}");
+            }
+        });
+        NameCache cache = cache();
+
+        assertThat(cache.id("Notch").get(5, TimeUnit.SECONDS)).isNull();
+        assertThat(cache.id("Notch").get(5, TimeUnit.SECONDS)).isEqualTo(NOTCH);
+    }
+
+    @Test
+    void impossibleNamesNeverReachMojang() throws Exception {
+        assertThat(cache().id("../../x?y").get(5, TimeUnit.SECONDS)).isNull();
+        assertThat(requests).hasValue(0);
+    }
 }

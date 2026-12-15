@@ -49,4 +49,10 @@ class StringUtilsTest {
     }
 
     enum Sample { WARRIOR_OF_LIGHT, MAGE }
+
+    @Test
+    void truncateNeverExceedsTheLimit() {
+        assertThat(StringUtils.truncate("hello", 2, "...")).isEqualTo("he");
+        assertThat(StringUtils.truncate("hello", 3, "...")).isEqualTo("hel");
+    }
 }

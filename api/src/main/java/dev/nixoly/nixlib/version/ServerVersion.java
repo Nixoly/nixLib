@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 
 public final class ServerVersion implements Comparable<ServerVersion> {
 
-    private static final Pattern VERSION_PATTERN = Pattern.compile("(?:^|\\D)(1)\\.(\\d{1,2})(?:\\.(\\d{1,2}))?");
+    private static final Pattern VERSION_PATTERN = Pattern.compile("(?:^|\\D)(1|[2-9]\\d)\\.(\\d{1,2})(?:\\.(\\d{1,2}))?");
 
     public static final ServerVersion V1_16_5  = of(1, 16, 5);
     public static final ServerVersion V1_17    = of(1, 17, 0);
@@ -19,6 +19,8 @@ public final class ServerVersion implements Comparable<ServerVersion> {
     public static final ServerVersion V1_20_6  = of(1, 20, 6);
     public static final ServerVersion V1_21    = of(1, 21, 0);
     public static final ServerVersion V1_21_4  = of(1, 21, 4);
+    public static final ServerVersion V1_21_11 = of(1, 21, 11);
+    public static final ServerVersion V26_1    = of(26, 1, 0);
 
     private final int major;
     private final int minor;

@@ -1,10 +1,14 @@
 package dev.nixoly.nixlib.collection;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.BiConsumer;
+import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 
@@ -14,15 +18,17 @@ public final class ExpiringCache<K, V> {
     private final long accessTtlNanos;
     private final int maxSize;
     private final LongSupplier clock;
+    private final BiConsumer<? super K, ? super V> onEvict;
     private final LinkedHashMap<K, Entry<V>> map;
     private long hits;
     private long misses;
 
-    private ExpiringCache(Builder builder, LongSupplier clock) {
+    private ExpiringCache(Builder builder, LongSupplier clock, BiConsumer<? super K, ? super V> onEvict) {
         this.writeTtlNanos = builder.writeTtlNanos;
         this.accessTtlNanos = builder.accessTtlNanos;
         this.maxSize = builder.maxSize;
         this.clock = clock;
+        this.onEvict = onEvict;
         this.map = new LinkedHashMap<>(16, 0.75F, true);
     }
 
@@ -30,19 +36,26 @@ public final class ExpiringCache<K, V> {
         return new Builder();
     }
 
-    public synchronized V get(K key) {
-        Entry<V> entry = map.get(key);
-        long now = clock.getAsLong();
-        if (entry == null || expired(entry, now)) {
-            if (entry != null) {
-                map.remove(key);
+    public V get(K key) {
+        V expired;
+        synchronized (this) {
+            Entry<V> entry = map.get(key);
+            if (entry == null) {
+                misses++;
+                return null;
             }
+            long now = clock.getAsLong();
+            if (!expired(entry, now)) {
+                entry.accessedAt = now;
+                hits++;
+                return entry.value;
+            }
+            map.remove(key);
             misses++;
-            return null;
+            expired = entry.value;
         }
-        entry.accessedAt = now;
-        hits++;
-        return entry.value;
+        evicted(key, expired);
+        return null;
     }
 
     public V computeIfAbsent(K key, Function<? super K, ? extends V> loader) {
@@ -51,23 +64,23 @@ public final class ExpiringCache<K, V> {
             return cached;
         }
         V loaded = loader.apply(key);
-        if (loaded != null) {
-            put(key, loaded);
+        if (loaded == null) {
+            return null;
         }
-        return loaded;
+        V raced = putIfAbsent(key, loaded);
+        return raced == null ? loaded : raced;
     }
 
-    public synchronized void put(K key, V value) {
-        Objects.requireNonNull(value, "value");
-        long now = clock.getAsLong();
-        map.put(key, new Entry<>(value, now));
-        if (maxSize > 0 && map.size() > maxSize) {
-            Iterator<Map.Entry<K, Entry<V>>> eldest = map.entrySet().iterator();
-            while (map.size() > maxSize && eldest.hasNext()) {
-                eldest.next();
-                eldest.remove();
-            }
-        }
+    public void put(K key, V value) {
+        store(key, value, writeTtlNanos, false);
+    }
+
+    public void put(K key, V value, Duration ttl) {
+        store(key, value, Builder.positive(ttl), false);
+    }
+
+    public V putIfAbsent(K key, V value) {
+        return store(key, value, writeTtlNanos, true);
     }
 
     public synchronized V invalidate(K key) {
@@ -75,15 +88,37 @@ public final class ExpiringCache<K, V> {
         return removed == null ? null : removed.value;
     }
 
+    public synchronized int removeIf(BiPredicate<? super K, ? super V> filter) {
+        int before = map.size();
+        map.entrySet().removeIf(entry -> filter.test(entry.getKey(), entry.getValue().value));
+        return before - map.size();
+    }
+
     public synchronized void invalidateAll() {
         map.clear();
     }
 
-    public synchronized int purge() {
-        long now = clock.getAsLong();
-        int before = map.size();
-        map.values().removeIf(entry -> expired(entry, now));
-        return before - map.size();
+    public int purge() {
+        List<Map.Entry<K, V>> dropped = onEvict == null ? null : new ArrayList<>();
+        int count = 0;
+        synchronized (this) {
+            long now = clock.getAsLong();
+            Iterator<Map.Entry<K, Entry<V>>> all = map.entrySet().iterator();
+            while (all.hasNext()) {
+                Map.Entry<K, Entry<V>> entry = all.next();
+                if (expired(entry.getValue(), now)) {
+                    all.remove();
+                    count++;
+                    if (dropped != null) {
+                        dropped.add(Map.entry(entry.getKey(), entry.getValue().value));
+                    }
+                }
+            }
+        }
+        if (dropped != null) {
+            dropped.forEach(entry -> onEvict.accept(entry.getKey(), entry.getValue()));
+        }
+        return count;
     }
 
     public synchronized int size() {
@@ -98,20 +133,60 @@ public final class ExpiringCache<K, V> {
         return misses;
     }
 
+    private V store(K key, V value, long ttlNanos, boolean onlyIfAbsent) {
+        Objects.requireNonNull(value, "value");
+        V expired = null;
+        K eldestKey = null;
+        V eldest = null;
+        synchronized (this) {
+            long now = clock.getAsLong();
+            Entry<V> current = map.get(key);
+            if (current != null && expired(current, now)) {
+                expired = current.value;
+            } else if (current != null && onlyIfAbsent) {
+                current.accessedAt = now;
+                return current.value;
+            }
+            map.put(key, new Entry<>(value, now, ttlNanos));
+            if (maxSize > 0 && map.size() > maxSize) {
+                Iterator<Map.Entry<K, Entry<V>>> entries = map.entrySet().iterator();
+                Map.Entry<K, Entry<V>> oldest = entries.next();
+                eldestKey = oldest.getKey();
+                eldest = oldest.getValue().value;
+                entries.remove();
+            }
+        }
+        if (expired != null) {
+            evicted(key, expired);
+        }
+        if (eldest != null) {
+            evicted(eldestKey, eldest);
+        }
+        return null;
+    }
+
+    private void evicted(K key, V value) {
+        if (onEvict != null) {
+            onEvict.accept(key, value);
+        }
+    }
+
     private boolean expired(Entry<V> entry, long now) {
-        return (writeTtlNanos > 0L && now - entry.writtenAt >= writeTtlNanos)
+        return (entry.ttlNanos > 0L && now - entry.writtenAt >= entry.ttlNanos)
                 || (accessTtlNanos > 0L && now - entry.accessedAt >= accessTtlNanos);
     }
 
     private static final class Entry<V> {
         final V value;
         final long writtenAt;
+        final long ttlNanos;
         long accessedAt;
 
-        Entry(V value, long now) {
+        Entry(V value, long now, long ttlNanos) {
             this.value = value;
             this.writtenAt = now;
             this.accessedAt = now;
+            this.ttlNanos = ttlNanos;
         }
     }
 
@@ -143,11 +218,19 @@ public final class ExpiringCache<K, V> {
         }
 
         public <K, V> ExpiringCache<K, V> build() {
-            return new ExpiringCache<>(this, System::nanoTime);
+            return new ExpiringCache<>(this, System::nanoTime, null);
+        }
+
+        public <K, V> ExpiringCache<K, V> build(BiConsumer<? super K, ? super V> onEvict) {
+            return new ExpiringCache<>(this, System::nanoTime, Objects.requireNonNull(onEvict, "onEvict"));
         }
 
         <K, V> ExpiringCache<K, V> build(LongSupplier clock) {
-            return new ExpiringCache<>(this, clock);
+            return new ExpiringCache<>(this, clock, null);
+        }
+
+        <K, V> ExpiringCache<K, V> build(LongSupplier clock, BiConsumer<? super K, ? super V> onEvict) {
+            return new ExpiringCache<>(this, clock, onEvict);
         }
 
         private static long positive(Duration ttl) {

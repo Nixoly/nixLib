@@ -14,6 +14,12 @@ allprojects {
         maven("https://repo.extendedclip.com/content/repositories/placeholderapi/")
         maven("https://repo.codemc.io/repository/maven-public/")
         maven("https://oss.sonatype.org/content/repositories/snapshots/")
+        maven("https://maven.enginehub.org/repo/") {
+            content {
+                includeGroup("com.sk89q.worldguard")
+                includeGroup("com.sk89q.worldedit")
+            }
+        }
         maven("https://jitpack.io") {
             content { includeGroup("com.github.MilkBowl") }
         }

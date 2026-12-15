@@ -48,4 +48,14 @@ class ServerVersionTest {
         assertThat(ServerVersion.of(1, 21, 0)).hasSameHashCodeAs(ServerVersion.V1_21);
         assertThat(ServerVersion.V1_21).isNotEqualTo(ServerVersion.V1_20);
     }
+
+    @Test
+    void parsesYearBasedVersions() {
+        ServerVersion v = ServerVersion.parse("26.1.2-R0.1-SNAPSHOT");
+        assertThat(v.major()).isEqualTo(26);
+        assertThat(v.minor()).isEqualTo(1);
+        assertThat(v.patch()).isEqualTo(2);
+        assertThat(v.isAtLeast(ServerVersion.V1_21_11)).isTrue();
+        assertThat(ServerVersion.parse("git-Paper-12 (MC: 26.1)")).isEqualTo(ServerVersion.V26_1);
+    }
 }

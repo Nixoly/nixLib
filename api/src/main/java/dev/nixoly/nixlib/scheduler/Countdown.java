@@ -106,8 +106,11 @@ public final class Countdown {
             onFinish.run();
             return;
         }
-        onTick.accept(left);
-        remaining = left - 1;
+        try {
+            onTick.accept(left);
+        } finally {
+            remaining = left - 1;
+        }
     }
 
     private void checkNotStarted() {

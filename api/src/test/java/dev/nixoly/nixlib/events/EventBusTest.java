@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -143,5 +144,29 @@ class EventBusTest {
     static final class BadListener {
         @Subscribe
         void noArgs() {}
+    }
+
+    @Test
+    void postingWhileListenersChangeDoesNotDeadlock() throws InterruptedException {
+        EventBus bus = new EventBus();
+        Thread poster = new Thread(() -> {
+            for (int i = 0; i < 20_000; i++) {
+                bus.post(i % 2 == 0 ? new HelloEvent("x") : new CancellableSpawn());
+            }
+        });
+        Thread changer = new Thread(() -> {
+            for (int i = 0; i < 20_000; i++) {
+                bus.on(HelloEvent.class, e -> { }).close();
+            }
+        });
+        poster.setDaemon(true);
+        changer.setDaemon(true);
+        poster.start();
+        changer.start();
+        poster.join(TimeUnit.SECONDS.toMillis(20));
+        changer.join(TimeUnit.SECONDS.toMillis(20));
+
+        assertThat(poster.isAlive()).isFalse();
+        assertThat(changer.isAlive()).isFalse();
     }
 }

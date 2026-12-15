@@ -62,8 +62,8 @@ public final class StringUtils {
         if (s == null) return null;
         if (s.length() <= max) return s;
         if (ellipsis == null) ellipsis = "";
-        int keep = Math.max(0, max - ellipsis.length());
-        return s.substring(0, keep) + ellipsis;
+        if (ellipsis.length() >= max) return s.substring(0, Math.max(0, max));
+        return s.substring(0, max - ellipsis.length()) + ellipsis;
     }
 
     public static String join(Iterable<?> items, String separator) {

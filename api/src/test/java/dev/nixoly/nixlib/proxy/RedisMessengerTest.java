@@ -18,6 +18,8 @@ import java.util.Locale;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -117,6 +119,8 @@ class RedisMessengerTest {
         private final ServerSocket socket = new ServerSocket(0);
         private final List<Subscriber> subscribers = new CopyOnWriteArrayList<>();
         private final List<Socket> clients = new CopyOnWriteArrayList<>();
+        final AtomicInteger subscriptions = new AtomicInteger();
+        volatile boolean ignorePings;
 
         record Subscriber(Socket socket, OutputStream out, String pattern) {
         }
@@ -172,7 +176,17 @@ class RedisMessengerTest {
                         return;
                     }
                     switch (command.get(0).toUpperCase(Locale.ROOT)) {
-                        case "PING" -> write(out, "+PONG\r\n");
+                        case "PING" -> {
+                            if (!ignorePings) {
+                                boolean subscribed = subscribers.stream().anyMatch(s -> s.socket == client);
+                                write(out, subscribed ? array(bulk("pong"), bulk("")) : "+PONG\r\n");
+                            }
+                        }
+                        case "SUBSCRIBE" -> {
+                            subscribers.add(new Subscriber(client, out, command.get(1)));
+                            subscriptions.incrementAndGet();
+                            write(out, array(bulk("subscribe"), bulk(command.get(1)), ":1\r\n"));
+                        }
                         case "PSUBSCRIBE" -> {
                             String pattern = command.get(1);
                             subscribers.add(new Subscriber(client, out, pattern));
@@ -185,6 +199,11 @@ class RedisMessengerTest {
                         case "PUBLISH" -> {
                             int delivered = 0;
                             for (Subscriber subscriber : subscribers) {
+                                if (command.get(1).equals(subscriber.pattern)) {
+                                    delivered++;
+                                    write(subscriber.out, array(bulk("message"), bulk(command.get(1)), bulk(command.get(2))));
+                                    continue;
+                                }
                                 String prefix = subscriber.pattern.substring(0, subscriber.pattern.length() - 1);
                                 if (command.get(1).startsWith(prefix)) {
                                     delivered++;
@@ -245,5 +264,73 @@ class RedisMessengerTest {
             }
             return null;
         }
+    }
+
+    @Test
+    void plainChannelCarriesTheMessageUnchanged() throws Exception {
+        LinkedBlockingQueue<String> got = new LinkedBlockingQueue<>();
+        try (RedisChannel receiver = channel().onMessage(got::add).connect(); RedisChannel sender = channel().connect()) {
+            awaitSubscribers(1);
+            assertThat(sender.publish("{\"v\":1}")).isTrue();
+
+            assertThat(got.poll(5, TimeUnit.SECONDS)).isEqualTo("{\"v\":1}");
+            assertThat(receiver.connected()).isTrue();
+            assertThat(sender.connected()).isFalse();
+        }
+    }
+
+    @Test
+    void plainChannelComesBackAfterASilentServer() throws Exception {
+        LinkedBlockingQueue<String> got = new LinkedBlockingQueue<>();
+        redis.ignorePings = true;
+        try (RedisChannel receiver = channel().keepAlive(Duration.ofMillis(100)).onMessage(got::add).connect();
+             RedisChannel sender = channel().connect()) {
+            awaitSubscribers(2);
+            redis.ignorePings = false;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!receiver.connected() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            Thread.sleep(500);
+            int connections = redis.subscriptions.get();
+            Thread.sleep(500);
+
+            assertThat(redis.subscriptions).hasValue(connections);
+            sender.publish("back");
+            assertThat(got.poll(5, TimeUnit.SECONDS)).isEqualTo("back");
+        }
+    }
+
+    @Test
+    void plainChannelDropsFloodsAndSurvivesABrokenHandler() throws Exception {
+        LinkedBlockingQueue<String> got = new LinkedBlockingQueue<>();
+        try (RedisChannel receiver = channel().maxReceivedPerSecond(3).onMessage(message -> {
+            got.add(message);
+            throw new IllegalStateException("handler bug");
+        }).connect(); RedisChannel sender = channel().connect()) {
+            awaitSubscribers(1);
+            for (int i = 0; i < 20; i++) {
+                sender.publish("m" + i);
+            }
+            Thread.sleep(300);
+
+            assertThat(got).containsExactly("m0", "m1", "m2");
+            assertThat(receiver.connected()).isTrue();
+        }
+    }
+
+    private RedisChannel.Builder channel() {
+        Logger quiet = Logger.getAnonymousLogger();
+        quiet.setUseParentHandlers(false);
+        return RedisChannel.builder("glaet:alerts").address("127.0.0.1", redis.port())
+                .reconnectDelay(Duration.ofMillis(50), Duration.ofMillis(100)).logger(quiet);
+    }
+
+    private void awaitSubscribers(int count) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (redis.subscriptions.get() < count && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        assertThat(redis.subscriptions.get()).isGreaterThanOrEqualTo(count);
     }
 }

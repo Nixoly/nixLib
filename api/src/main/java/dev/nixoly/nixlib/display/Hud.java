@@ -2,6 +2,7 @@ package dev.nixoly.nixlib.display;
 
 import dev.nixoly.nixlib.NixLib;
 import dev.nixoly.nixlib.scheduler.ScheduledTask;
+import dev.nixoly.nixlib.utils.ChatUtils;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.title.Title;
@@ -105,7 +106,7 @@ public final class Hud {
     }
 
     public static void title(Player player, Component title, Component subtitle, Duration fadeIn, Duration stay, Duration fadeOut) {
-        player.showTitle(Title.title(title, subtitle, Title.Times.times(fadeIn, stay, fadeOut)));
+        player.showTitle(Title.title(title, subtitle, ChatUtils.titleTimes(fadeIn, stay, fadeOut)));
     }
 
     public static void title(Player player, Component title, Component subtitle) {

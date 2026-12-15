@@ -128,7 +128,7 @@ public final class NixLib {
         try {
             version = ServerVersion.parse(Bukkit.getBukkitVersion());
         } catch (RuntimeException e) {
-            version = ServerVersion.V1_20_6;
+            version = ServerVersion.V26_1;
         }
         return new ServerCapabilities(type, version);
     }

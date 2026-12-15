@@ -96,11 +96,19 @@ public final class ChatUtils {
         }
     }
 
+    public static Title.Times titleTimes(Duration fadeIn, Duration stay, Duration fadeOut) {
+        try {
+            return Title.Times.times(fadeIn, stay, fadeOut);
+        } catch (NoSuchMethodError adventureBefore410) {
+            return Title.Times.of(fadeIn, stay, fadeOut);
+        }
+    }
+
     public static void title(Player player, String title, String subtitle, int fadeInTicks, int stayTicks, int fadeOutTicks) {
         if (player == null) return;
         Component head = ColorUtils.parse(title == null ? "" : title);
         Component sub = ColorUtils.parse(subtitle == null ? "" : subtitle);
-        Title.Times times = Title.Times.times(
+        Title.Times times = titleTimes(
                 ticksToDuration(fadeInTicks),
                 ticksToDuration(stayTicks),
                 ticksToDuration(fadeOutTicks)
@@ -110,7 +118,7 @@ public final class ChatUtils {
 
     public static void title(Player player, Component title, Component subtitle, int fadeInTicks, int stayTicks, int fadeOutTicks) {
         if (player == null) return;
-        Title.Times times = Title.Times.times(
+        Title.Times times = titleTimes(
                 ticksToDuration(fadeInTicks),
                 ticksToDuration(stayTicks),
                 ticksToDuration(fadeOutTicks)

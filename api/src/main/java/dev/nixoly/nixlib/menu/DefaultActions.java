@@ -1,12 +1,14 @@
 package dev.nixoly.nixlib.menu;
 
-import dev.nixoly.nixlib.utils.Warnings;
+import dev.nixoly.nixlib.NixLib;
+import dev.nixoly.nixlib.gui.ConfirmGui;
 import dev.nixoly.nixlib.gui.Gui;
 import dev.nixoly.nixlib.gui.GuiNavigation;
 import dev.nixoly.nixlib.gui.PagedGui;
 import dev.nixoly.nixlib.utils.ChatUtils;
 import dev.nixoly.nixlib.utils.ColorUtils;
 import dev.nixoly.nixlib.utils.SoundUtils;
+import dev.nixoly.nixlib.utils.Warnings;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import org.bukkit.Bukkit;
@@ -30,8 +32,7 @@ final class DefaultActions {
 
         registry.register("player", (ctx, arg) -> ctx.player().performCommand(stripSlash(arg)));
         registry.register("commandevent", (ctx, arg) -> ctx.player().performCommand(stripSlash(arg)));
-        registry.register("console", (ctx, arg) ->
-                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), stripSlash(arg)));
+        registry.register("console", (ctx, arg) -> console(stripSlash(arg)));
         registry.register("chat", (ctx, arg) -> ctx.player().chat(singleLine(arg)));
 
         registry.register("message", (ctx, arg) -> ctx.player().sendMessage(ColorUtils.translate(arg)));
@@ -56,6 +57,8 @@ final class DefaultActions {
             }
         });
 
+        registry.register("confirm", (ctx, arg) -> ConfirmGui.answer(ctx.gui(), ctx.player(), true));
+        registry.register("cancel", (ctx, arg) -> ConfirmGui.answer(ctx.gui(), ctx.player(), false));
         registry.register("close", (ctx, arg) -> {
             GuiNavigation.suppressBack(ctx.player().getUniqueId());
             GuiNavigation.close(ctx.player());
@@ -104,6 +107,15 @@ final class DefaultActions {
         registry.register("takeexp", (ctx, arg) -> exp(ctx.player(), arg, false));
 
         registry.register("meta", (ctx, arg) -> meta(plugin, ctx.player(), arg));
+    }
+
+    private static void console(String command) {
+        Runnable dispatch = () -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command);
+        if (NixLib.isBootstrapped() && NixLib.get().scheduler().isRegionThreaded()) {
+            NixLib.get().scheduler().runGlobal(dispatch);
+        } else {
+            dispatch.run();
+        }
     }
 
     private static String stripSlash(String command) {
@@ -179,8 +191,8 @@ final class DefaultActions {
         switch (operation) {
             case "remove" -> pdc.remove(key);
             case "switch" -> {
-                boolean current = Boolean.TRUE.equals(pdc.get(key, PersistentDataType.BOOLEAN));
-                pdc.set(key, PersistentDataType.BOOLEAN, !current);
+                Byte current = pdc.get(key, PersistentDataType.BYTE);
+                pdc.set(key, PersistentDataType.BYTE, (byte) (current == null || current == 0 ? 1 : 0));
             }
             case "set" -> setMeta(pdc, key, type, value);
             case "add", "subtract" -> adjustMeta(pdc, key, type, value, operation.equals("subtract"));
@@ -194,7 +206,7 @@ final class DefaultActions {
             case "int", "integer" -> pdc.set(key, PersistentDataType.INTEGER, (int) parseDouble(value, 0));
             case "long" -> pdc.set(key, PersistentDataType.LONG, (long) parseDouble(value, 0));
             case "double" -> pdc.set(key, PersistentDataType.DOUBLE, parseDouble(value, 0));
-            case "boolean", "bool" -> pdc.set(key, PersistentDataType.BOOLEAN, Boolean.parseBoolean(value.trim()));
+            case "boolean", "bool" -> pdc.set(key, PersistentDataType.BYTE, (byte) (Boolean.parseBoolean(value.trim()) ? 1 : 0));
             default -> pdc.set(key, PersistentDataType.STRING, value);
         }
     }

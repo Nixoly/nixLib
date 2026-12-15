@@ -39,4 +39,12 @@ class NumberUtilsTest {
         assertThat(NumberUtils.formatPercent(0.5)).isEqualTo("50%");
         assertThat(NumberUtils.formatPercent(0.123)).isEqualTo("12.3%");
     }
+
+    @Test
+    void compactFormattingRollsOverAndKeepsTheSign() {
+        assertThat(NumberUtils.formatCompact(999_999)).isEqualTo("1M");
+        assertThat(NumberUtils.formatCompact(-1500)).isEqualTo("-1.5K");
+        assertThat(NumberUtils.formatCompact(-999)).isEqualTo("-999");
+        assertThat(NumberUtils.formatCompact(Long.MIN_VALUE)).startsWith("-9");
+    }
 }

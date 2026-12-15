@@ -45,14 +45,14 @@ public final class NumberUtils {
     }
 
     public static String formatCompact(long value) {
-        if (value < 1000) return Long.toString(value);
+        double v = Math.abs((double) value);
+        if (v < 1000) return Long.toString(value);
         int idx = 0;
-        double v = value;
-        while (v >= 1000 && idx < SUFFIXES.length - 1) {
+        while (v >= 999.995 && idx < SUFFIXES.length - 1) {
             v /= 1000d;
             idx++;
         }
-        return COMPACT_2DP.get().format(v) + SUFFIXES[idx];
+        return (value < 0 ? "-" : "") + COMPACT_2DP.get().format(v) + SUFFIXES[idx];
     }
 
     public static String formatPercent(double ratio) {

@@ -1,45 +1,45 @@
 package dev.nixoly.nixlib.utils;
 
-import dev.nixoly.nixlib.NixLib;
-import dev.nixoly.nixlib.concurrent.TaskQueue;
-
-import java.io.IOException;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public final class DiscordWebhook implements AutoCloseable {
 
-    private static final Pattern RETRY_AFTER = Pattern.compile("\"retry_after\"\\s*:\\s*([0-9.]+)");
+    private static final String ROUTE = "webhook";
+    private static final String BLANK = "\u200b";
+    private static final int MAX_EMBEDS = 10;
+    private static final int MAX_EMBED_TEXT = 6000;
+    private static final int MAX_CONTENT = 2000;
+    private static final int MAX_NAME = 256;
+    private static final int MAX_DESCRIPTION = 4096;
+    private static final int MAX_FIELD_VALUE = 1024;
+    private static final int MAX_FOOTER = 2048;
 
-    private final URI url;
     private final String username;
     private final String avatarUrl;
-    private final int maxQueued;
-    private final int maxRetries;
-    private final HttpClient http;
-    private final TaskQueue queue;
-    private final AtomicInteger queued = new AtomicInteger();
+    private final boolean batching;
+    private final WebhookDispatcher<Message> dispatcher;
 
     private DiscordWebhook(Builder builder) {
-        this.url = builder.url;
         this.username = builder.username;
         this.avatarUrl = builder.avatarUrl;
-        this.maxQueued = builder.maxQueued;
-        this.maxRetries = builder.maxRetries;
-        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-        this.queue = new TaskQueue("nixlib-webhook", NixLib.isBootstrapped() ? NixLib.logger() : null);
+        this.batching = builder.batching;
+        WebhookDispatcher.Route<Message> route = new WebhookDispatcher.Route<>(builder.url.toString(), message -> message);
+        this.dispatcher = WebhookDispatcher.<Message>builder("nixlib-webhook", name -> route)
+                .username(username)
+                .avatar(avatarUrl)
+                .maxQueued(builder.maxQueued)
+                .maxRetries(builder.maxRetries)
+                .maxRateLimitRetries(builder.maxRetries)
+                .batching(batching)
+                .minInterval(builder.minInterval)
+                .timeouts(Duration.ofSeconds(5), Duration.ofSeconds(10))
+                .build();
     }
 
     public static Builder builder(String url) {
@@ -48,6 +48,12 @@ public final class DiscordWebhook implements AutoCloseable {
 
     public static Message message() {
         return new Message();
+    }
+
+    public static Message rawMessage(String json) {
+        Message message = new Message();
+        message.raw = Objects.requireNonNull(json, "json");
+        return message;
     }
 
     public static Embed embed() {
@@ -60,77 +66,21 @@ public final class DiscordWebhook implements AutoCloseable {
 
     public CompletableFuture<Void> send(Message message) {
         Objects.requireNonNull(message, "message");
-        if (queued.incrementAndGet() > maxQueued) {
-            queued.decrementAndGet();
-            return CompletableFuture.failedFuture(new IllegalStateException("webhook queue is full (" + maxQueued + ")"));
-        }
         String body = message.json(username, avatarUrl);
-        return queue.submit(() -> {
-            try {
-                post(body);
-            } finally {
-                queued.decrementAndGet();
-            }
-        });
+        return dispatcher.send(ROUTE, batching ? message : rawMessage(body));
     }
 
     public int queued() {
-        return queued.get();
+        return dispatcher.queued();
+    }
+
+    public boolean close(Duration timeout) {
+        return dispatcher.close(timeout);
     }
 
     @Override
     public void close() {
-        queue.close();
-    }
-
-    private void post(String body) {
-        HttpRequest request = HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(10))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
-        for (int attempt = 0; ; attempt++) {
-            HttpResponse<String> response;
-            try {
-                response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            } catch (IOException e) {
-                throw new CompletionException(e);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new CompletionException(e);
-            }
-            int status = response.statusCode();
-            if (status >= 200 && status < 300) {
-                return;
-            }
-            if (status == 429 && attempt < maxRetries) {
-                sleep(retryAfter(response));
-                continue;
-            }
-            if (status >= 500 && attempt < maxRetries) {
-                sleep(Duration.ofSeconds(1L << attempt));
-                continue;
-            }
-            throw new CompletionException(new IOException("webhook answered HTTP " + status + ": " + response.body()));
-        }
-    }
-
-    static Duration retryAfter(HttpResponse<String> response) {
-        Matcher matcher = RETRY_AFTER.matcher(response.body());
-        if (matcher.find()) {
-            double seconds = Double.parseDouble(matcher.group(1));
-            return Duration.ofMillis((long) Math.ceil(seconds * 1000D));
-        }
-        return response.headers().firstValue("Retry-After")
-                .map(value -> Duration.ofMillis((long) Math.ceil(Double.parseDouble(value) * 1000D)))
-                .orElse(Duration.ofSeconds(1));
-    }
-
-    private static void sleep(Duration duration) {
-        try {
-            Thread.sleep(Math.min(duration.toMillis(), 60_000L));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new CompletionException(e);
-        }
+        dispatcher.close();
     }
 
     static String quote(String text) {
@@ -161,6 +111,7 @@ public final class DiscordWebhook implements AutoCloseable {
         private String username;
         private String avatarUrl;
         private boolean allowMentions;
+        private String raw;
         private final List<Embed> embeds = new ArrayList<>(1);
 
         private Message() {
@@ -187,20 +138,61 @@ public final class DiscordWebhook implements AutoCloseable {
         }
 
         public Message embed(Embed embed) {
-            if (embeds.size() == 10) {
+            if (embeds.size() == MAX_EMBEDS) {
                 throw new IllegalArgumentException("Discord allows at most 10 embeds per message");
             }
             embeds.add(Objects.requireNonNull(embed, "embed"));
             return this;
         }
 
+        boolean isEmpty() {
+            return raw == null && (content == null || content.isEmpty()) && embeds.isEmpty();
+        }
+
+        boolean accepts(Message next) {
+            if (raw != null || next.raw != null || allowMentions != next.allowMentions
+                    || !Objects.equals(username, next.username) || !Objects.equals(avatarUrl, next.avatarUrl)
+                    || embeds.size() + next.embeds.size() > MAX_EMBEDS) {
+                return false;
+            }
+            int text = contentLength() + next.contentLength() + (contentLength() > 0 && next.contentLength() > 0 ? 1 : 0);
+            return text <= MAX_CONTENT && embedLength() + next.embedLength() <= MAX_EMBED_TEXT;
+        }
+
+        Message merge(Message next) {
+            Message out = new Message();
+            out.username = username;
+            out.avatarUrl = avatarUrl;
+            out.allowMentions = allowMentions;
+            boolean both = contentLength() > 0 && next.contentLength() > 0;
+            out.content = both ? content + "\n" + next.content : contentLength() > 0 ? content : next.content;
+            out.embeds.addAll(embeds);
+            out.embeds.addAll(next.embeds);
+            return out;
+        }
+
+        private int contentLength() {
+            return content == null ? 0 : content.length();
+        }
+
+        private int embedLength() {
+            int total = 0;
+            for (Embed embed : embeds) {
+                total += embed.length();
+            }
+            return total;
+        }
+
         String json(String defaultUsername, String defaultAvatar) {
-            if ((content == null || content.isEmpty()) && embeds.isEmpty()) {
+            if (raw != null) {
+                return raw;
+            }
+            if (isEmpty()) {
                 throw new IllegalArgumentException("a webhook message needs content or an embed");
             }
             StringBuilder out = new StringBuilder(128).append('{');
             boolean comma = false;
-            comma = jsonField(out, comma, "content", content);
+            comma = jsonField(out, comma, "content", clip(content, MAX_CONTENT));
             comma = jsonField(out, comma, "username", username != null ? username : defaultUsername);
             comma = jsonField(out, comma, "avatar_url", avatarUrl != null ? avatarUrl : defaultAvatar);
             if (!allowMentions) {
@@ -230,7 +222,10 @@ public final class DiscordWebhook implements AutoCloseable {
         private String footer;
         private String thumbnail;
         private String image;
+        private String footerIcon;
         private String author;
+        private String authorUrl;
+        private String authorIcon;
         private Instant timestamp;
         private final List<String[]> fields = new ArrayList<>(2);
 
@@ -258,12 +253,23 @@ public final class DiscordWebhook implements AutoCloseable {
         }
 
         public Embed footer(String footer) {
+            return footer(footer, null);
+        }
+
+        public Embed footer(String footer, String iconUrl) {
             this.footer = footer;
+            this.footerIcon = iconUrl;
             return this;
         }
 
         public Embed author(String author) {
+            return author(author, null, null);
+        }
+
+        public Embed author(String author, String url, String iconUrl) {
             this.author = author;
+            this.authorUrl = url;
+            this.authorIcon = iconUrl;
             return this;
         }
 
@@ -286,15 +292,24 @@ public final class DiscordWebhook implements AutoCloseable {
             if (fields.size() == 25) {
                 throw new IllegalArgumentException("Discord allows at most 25 fields per embed");
             }
-            fields.add(new String[]{name, value, Boolean.toString(inline)});
+            fields.add(new String[]{filled(name, MAX_NAME), filled(value, MAX_FIELD_VALUE), Boolean.toString(inline)});
             return this;
+        }
+
+        int length() {
+            int total = textLength(title, MAX_NAME) + textLength(description, MAX_DESCRIPTION)
+                    + textLength(footer, MAX_FOOTER) + textLength(author, MAX_NAME);
+            for (String[] field : fields) {
+                total += field[0].length() + field[1].length();
+            }
+            return total;
         }
 
         void json(StringBuilder out) {
             out.append('{');
             boolean comma = false;
-            comma = jsonField(out, comma, "title", title);
-            comma = jsonField(out, comma, "description", description);
+            comma = jsonField(out, comma, "title", clip(title, MAX_NAME));
+            comma = jsonField(out, comma, "description", clip(description, MAX_DESCRIPTION));
             comma = jsonField(out, comma, "url", url);
             if (color != null) {
                 out.append(comma ? "," : "").append("\"color\":").append(color);
@@ -303,10 +318,10 @@ public final class DiscordWebhook implements AutoCloseable {
             if (timestamp != null) {
                 comma = jsonField(out, comma, "timestamp", timestamp.toString());
             }
-            comma = nested(out, comma, "footer", "text", footer);
-            comma = nested(out, comma, "author", "name", author);
-            comma = nested(out, comma, "thumbnail", "url", thumbnail);
-            comma = nested(out, comma, "image", "url", image);
+            comma = nested(out, comma, "footer", "text", clip(footer, MAX_FOOTER), null, footerIcon);
+            comma = nested(out, comma, "author", "name", clip(author, MAX_NAME), authorUrl, authorIcon);
+            comma = nested(out, comma, "thumbnail", "url", thumbnail, null, null);
+            comma = nested(out, comma, "image", "url", image, null, null);
             if (!fields.isEmpty()) {
                 out.append(comma ? "," : "").append("\"fields\":[");
                 for (int i = 0; i < fields.size(); i++) {
@@ -328,13 +343,28 @@ public final class DiscordWebhook implements AutoCloseable {
         return true;
     }
 
-    private static boolean nested(StringBuilder out, boolean comma, String key, String inner, String value) {
-        if (value == null) {
+    private static boolean nested(StringBuilder out, boolean comma, String key, String inner, String value, String url, String iconUrl) {
+        if (value == null && url == null && iconUrl == null) {
             return comma;
         }
-        out.append(comma ? "," : "").append('"').append(key).append("\":{\"").append(inner).append("\":")
-                .append(quote(value)).append('}');
+        out.append(comma ? "," : "").append('"').append(key).append("\":{");
+        boolean more = jsonField(out, false, inner, value);
+        more = jsonField(out, more, "url", url);
+        jsonField(out, more, "icon_url", iconUrl);
+        out.append('}');
         return true;
+    }
+
+    private static String clip(String text, int max) {
+        return StringUtils.truncate(text, max, "...");
+    }
+
+    private static String filled(String text, int max) {
+        return text == null || text.isEmpty() ? BLANK : clip(text, max);
+    }
+
+    private static int textLength(String text, int max) {
+        return text == null ? 0 : Math.min(max, text.length());
     }
 
     public static final class Builder {
@@ -344,6 +374,8 @@ public final class DiscordWebhook implements AutoCloseable {
         private String avatarUrl;
         private int maxQueued = 100;
         private int maxRetries = 3;
+        private boolean batching;
+        private Duration minInterval = Duration.ZERO;
 
         private Builder(String url) {
             if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
@@ -372,6 +404,16 @@ public final class DiscordWebhook implements AutoCloseable {
 
         public Builder maxRetries(int retries) {
             this.maxRetries = Math.max(0, retries);
+            return this;
+        }
+
+        public Builder batching(boolean enabled) {
+            this.batching = enabled;
+            return this;
+        }
+
+        public Builder minInterval(Duration interval) {
+            this.minInterval = Objects.requireNonNull(interval, "interval");
             return this;
         }
 

@@ -65,4 +65,12 @@ class ExpressionTest {
             assertThat(roll.evaluate()).isBetween(5.0, 10.0);
         }
     }
+
+    @Test
+    void randomWithOneArgumentStartsAtZero() {
+        Expression roll = Expression.compile("random(5)");
+        for (int i = 0; i < 100; i++) {
+            assertThat(roll.evaluate()).isBetween(0D, 5D);
+        }
+    }
 }

@@ -81,4 +81,19 @@ class DiscordWebhookTest {
             assertThatThrownBy(() -> hook.send(DiscordWebhook.message())).isInstanceOf(IllegalArgumentException.class);
         }
     }
+
+    @Test
+    void longTextsAreCutToDiscordLimits() {
+        try (DiscordWebhook hook = DiscordWebhook.builder(url).build()) {
+            hook.send(DiscordWebhook.message().embed(DiscordWebhook.embed().title("t".repeat(300))
+                    .author("Console", "https://example.com", "https://example.com/i.png")
+                    .field(null, "v".repeat(2000), false))).join();
+            hook.send(DiscordWebhook.rawMessage("{\"content\":\"as is\"}")).join();
+        }
+
+        assertThat(bodies.get(0)).contains("\"title\":\"" + "t".repeat(253) + "...\"")
+                .contains("\"value\":\"" + "v".repeat(1021) + "...\"")
+                .contains("\"author\":{\"name\":\"Console\",\"url\":\"https://example.com\",\"icon_url\":\"https://example.com/i.png\"}");
+        assertThat(bodies.get(1)).isEqualTo("{\"content\":\"as is\"}");
+    }
 }

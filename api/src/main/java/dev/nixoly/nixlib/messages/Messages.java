@@ -10,7 +10,7 @@ import dev.nixoly.nixlib.utils.ResourceFiles;
 import dev.nixoly.nixlib.utils.SoundUtils;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.ComponentLike;
-import net.kyori.adventure.text.JoinConfiguration;
+import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.minimessage.tag.Tag;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.title.Title;
@@ -94,7 +94,17 @@ public final class Messages {
 
     public Component get(CommandSender target, String key, Object... pairs) {
         List<Component> lines = lines(target, key, pairs);
-        return lines.size() == 1 ? lines.get(0) : Component.join(JoinConfiguration.newlines(), lines);
+        if (lines.size() == 1) {
+            return lines.get(0);
+        }
+        TextComponent.Builder joined = Component.text();
+        for (int i = 0; i < lines.size(); i++) {
+            if (i > 0) {
+                joined.append(Component.newline());
+            }
+            joined.append(lines.get(i));
+        }
+        return joined.build();
     }
 
     public List<Component> lines(CommandSender target, String key, Object... pairs) {
