@@ -9,7 +9,7 @@ on:
       tag:
         description: Semver tag to build and publish
         required: true
-        default: "2.0.0"
+        default: "2.0.1"
 
 permissions:
   contents: write
@@ -41,35 +41,28 @@ jobs:
             core/build/libs/core-*.jar
             folia/build/libs/folia-*.jar
           body: |
-            Library IO now runs off the server thread by default, and 2.0.0 adds config-driven menus, new data tools and region events, all load tested on a real Paper server.
+            2.0.1 fixes problems found in a full review of 2.0.0, adds WorldGuard, Bedrock and config file helpers, and keeps the 2.0.0 API working.
 
-            - Database, config and file IO runs on the library's own threads instead of the server thread or the shared pool
-            - Blocking IO called on the server thread logs one warning per call site, or throws in tests
-            - Async results can hop back to the global, region or entity thread, and failed futures end up in the log
-            - YAML menus with slot ranges, priorities, open and close actions, live refresh and paged content from code
-            - Menu requirements for permission, money, items, exp, level, placeholders and math, with deny actions and optional cost taking
-            - Math expressions for config formulas with variables, functions and comparisons
-            - Config item rules that match by material, name, lore, model data, custom item id, enchantments and persistent data
-            - Java records map to SQL tables with upserts for every supported database
-            - Leaderboards refresh in the background and answer top lists and ranks from memory
-            - Scheduled jobs stored in the database still run after a restart
-            - Names and UUIDs resolve from online players, a cache, a table and the Mojang API with a rate limit
-            - Redis pub/sub between servers with automatic reconnect and filtering of your own messages
-            - Region enter and leave events, with a gate that can stop players from entering
-            - Player placed blocks are remembered in chunk data through pistons, explosions, fire and liquids
-            - Typewriter, blink, gradient and rainbow text animations, clickable chat pages and particle shapes
-            - Sign input, Paper dialog forms on 1.21.6+ and yes/no confirm menus, all with chat fallbacks
-            - Update checks against GitHub, Modrinth and Spigot with a join notice for admins
-            - Discord webhooks with embeds, a send queue and rate limit retries
-            - A profiler with p95 and p99, daily rotating log files, debug categories that cost nothing when off and an expiring cache
-            - Commands get cooldowns, confirm by repeating, paged auto help, player selectors, relative coordinates and item, enchantment, sound and UUID arguments
-            - Items can carry charges, show a cooldown overlay, stay on death and refuse placing or crafting
-            - Player data can be loaded and edited for offline players
-            - Event bus handlers receive subclass events in priority order, and one failing handler no longer stops the rest
-            - Menu refresh and menu switching actions work, action bars no longer overwrite higher priority ones, and proxy requests and cooldowns no longer pile up
-            - Gradient and rainbow animations keep bold and other formatting
-            - Placeholders, colour parsing, region lookups and item checks are faster and allocate less; 200 simulated players cost about 0.12 ms per tick
-            - Breaking changes are listed under Upgrading from 1.x in the README
+            - WorldGuard regions, build and PvP checks and custom flags, with safe answers when WorldGuard is missing
+            - Bedrock players are recognised through Floodgate or Geyser
+            - Config files can be used without a config class, with missing keys added, a backup on version changes and a copy of broken files
+            - Shared boss bars with per-player text, progress and visibility
+            - Redis channels that send messages unchanged, and Redis connections notice a server that stops answering
+            - Discord webhooks can join waiting messages, send to several routes, set author and footer icons and stay within Discord's length limits
+            - Discord webhooks retry network errors, and closing one waits at most 5 seconds instead of 30
+            - Confirm menus can be built from config, with confirm and cancel actions
+            - A scheduler wrapper that drops tasks once the plugin shuts down
+            - Expiring caches get put if absent, a lifetime per entry, conditional removal and an eviction callback
+            - Player data is no longer lost when a save fails while the player leaves
+            - Name lookups no longer remember a Mojang outage as an unknown player
+            - Event bus registration can no longer deadlock
+            - Countdowns keep counting when a tick handler fails, and delayed entity tasks are skipped after the entity is gone
+            - Folia tasks no longer fail when the plugin is being disabled
+            - Sign prompts work on Paper 1.21 versions that use the new sign event
+            - Titles, messages, text animations and config potion effects work on 1.16.5 to 1.19.4
+            - Minecraft 26.x versions are recognised
+            - Compact numbers round 999,999 up to 1M and handle negatives, and shortened text never exceeds its limit
+            - `random(x)` in math expressions returns values from 0 to x
 
       - name: Publish to GitHub Packages
         continue-on-error: true

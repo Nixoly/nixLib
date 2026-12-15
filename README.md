@@ -27,7 +27,7 @@ repositories {
     exclusiveContent {
         forRepositories(
             ivy {
-                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.0.0")
+                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.0.1")
                 patternLayout { artifact("[artifact]-[revision].[ext]") }
                 metadataSources { artifact() }
             }
@@ -37,9 +37,9 @@ repositories {
 }
 
 dependencies {
-    implementation("dev.nixoly.nixLib:api:2.0.0")
-    implementation("dev.nixoly.nixLib:core:2.0.0")
-    implementation("dev.nixoly.nixLib:folia:2.0.0")
+    implementation("dev.nixoly.nixLib:api:2.0.1")
+    implementation("dev.nixoly.nixLib:core:2.0.1")
+    implementation("dev.nixoly.nixLib:folia:2.0.1")
 }
 ```
 
@@ -88,7 +88,7 @@ Futures.onEntity(Futures.io(() -> loadFromDisk(id)), player)
         .thenAccept(data -> player.sendMessage(data.summary()));
 
 config.reloadAsync();
-db.queryAsync("SELECT ...", Row::read);
+db.queryManyAsync("SELECT ...", Row::read);
 ```
 
 `Futures.onGlobal`, `onRegion` and `onEntity` hop a result back to the right thread, and
@@ -155,6 +155,24 @@ ConfigWatcher watcher = ConfigWatcher.start(this)
 watcher.close();   // onDisable
 ```
 
+`ConfigFile` is the version without a config class: the file in your jar is the template, missing
+keys are added on load, and you read values by path. After a version change the old file is kept as
+`config.<version>.bak`. A file that is not valid YAML is copied to `config.broken.bak` and the
+defaults are used until it is fixed.
+
+```java
+ConfigFile config = ConfigFile.load(this, "config.yml")
+        .onReload(view -> applySettings(view));
+
+int homes = config.view().getInt("limits.max-homes", 3);
+Duration window = config.view().getDuration("combat.window", Duration.ofSeconds(15));
+for (ConfigView arena : config.view().sections("arenas")) {
+    load(arena.getString("name", "arena"));
+}
+
+ConfigWatcher.start(this).watch(config);
+```
+
 ## Messages
 
 Lang files under `lang/` in the plugin jar are copied to the data folder and
@@ -202,6 +220,10 @@ sched.runAsync(() -> writeToDatabase());
 On paper/spigot it falls back to the standard BukkitScheduler. On Folia and
 Canvas it uses the region-aware scheduler so you don't `IllegalStateException`
 yourself on every teleport.
+
+`GuardedScheduler.create(plugin)` wraps the same interface for plugins that shut down in steps. Once
+the plugin is disabled or `stop()` was called, new tasks are refused and tasks that were already
+queued do nothing. A task that throws is logged instead of breaking a timer.
 
 ## World (Folia / Canvas safe block reads)
 
@@ -467,6 +489,19 @@ Hud.bossBar(player, BossBar.bossBar(Component.text("Event ends"), 1f, BossBar.Co
 Hud.title(player, Component.text("Round 2"), Component.text("Fight!"));
 ```
 
+`SharedBossBar` is one bar for everyone who should see it. Text and progress can differ per player,
+and joins, quits and the filter are handled for you.
+
+```java
+SharedBossBar bar = SharedBossBar.builder(player -> Component.text("Event: " + score(player)))
+        .progress(player -> event.progress())
+        .visibleTo(player -> player.getWorld().equals(arena))
+        .refreshEvery(Duration.ofSeconds(1))
+        .start();
+
+bar.close();   // onDisable
+```
+
 `Countdown` counts whole seconds on the global region, or on an entity's own scheduler with
 `startFor(entity)`. If the entity leaves, the countdown cancels and `onCancel` runs.
 
@@ -492,6 +527,26 @@ arenas.add(Cuboid.parse(config.getString("arena.area")), arena);
 
 Arena here = arenas.first(event.getTo());
 ```
+
+## WorldGuard and Bedrock
+
+`WorldGuardHook` answers harmless defaults when WorldGuard is not installed, so no checks are needed
+around it. Compile against nixLib only, WorldGuard itself is not required.
+
+```java
+@Override
+public void onLoad() {
+    WorldGuardHook.registerFlag("allow-homes", true);
+}
+
+if (!WorldGuardHook.canBuild(player, block.getLocation())) { ... }
+if (WorldGuardHook.inRegion(player.getLocation(), "spawn")) { ... }
+Boolean homes = WorldGuardHook.flag(player.getLocation(), player, "allow-homes");
+```
+
+`canPvp(attacker, victim)` follows WorldGuard's own rules, `bounds(world, id)` returns a `Cuboid` and
+`flag` is `null` when the flag is unknown or not set. `BedrockPlayers.isBedrock(player)` recognises
+Bedrock players through Floodgate or Geyser.
 
 ## Commands
 
@@ -676,6 +731,21 @@ API (rate limited, off by default for offline-mode servers).
 servers without a player online. Your own messages are filtered out unless you ask for them, and the
 connection comes back by itself after a drop. Jedis is `compileOnly`, so shade it yourself.
 
+`RedisChannel` is the plain form: one exact channel, your message unchanged, for talking to other
+software or older versions of your plugin.
+
+```java
+RedisChannel alerts = RedisChannel.builder("myplugin:alerts")
+        .address("127.0.0.1", 6379)
+        .maxReceivedPerSecond(50)
+        .onMessage(this::receive)
+        .connect();
+
+alerts.publish(json);   // queued, false when the queue is full
+```
+
+Without `onMessage` it only sends. Messages arrive on the Redis thread.
+
 ## Animations, pages and particles
 
 - `TextAnimation` - `frames`, `typewriter`, `blink`, `gradientScroll`, `rainbow`. Frames are built
@@ -692,6 +762,9 @@ connection comes back by itself after a drop. Jedis is `compileOnly`, so shade i
   to chained chat questions on older servers.
 - `ConfirmGui.builder().question(item, 13).onConfirm(...).onDeny(...).open(player)` - yes/no menu,
   closing counts as no unless you say otherwise.
+- `ConfirmMenu.from(section, actions, text)` - the same menu from config, with `title`, `rows`,
+  `question`, `confirm`, `cancel` and `filler`. Buttons run their `actions`; `[confirm]` and
+  `[cancel]` give the answer.
 
 ## Region events and placed blocks
 
@@ -707,7 +780,11 @@ ore and crop farms honest across restarts.
 
 - `UpdateChecker.github("MyPlugin", version, "me/myplugin")` (also `modrinth`, `spigot`) checks in
   the background and tells admins on join.
-- `DiscordWebhook.builder(url).build().send(message)` - queued, retries on 429 and 5xx, embeds.
+- `DiscordWebhook.builder(url).build().send(message)` - queued, retries on 429, 5xx and network
+  errors, embeds. `batching(true)` joins waiting messages into one.
+- `WebhookDispatcher` - the queue behind it for several webhooks at once, with the route's url and
+  layout looked up when a message is sent, so a config reload applies to what is already waiting.
+- `LogThrottle` - logs the same problem at most once per interval.
 - `Profiler` - `time("save", () -> ...)`, then `report()` with calls, average, p95, p99 and max,
   or `print(sender, 10)`.
 - `FileLog.builder(folder, "trades")` - daily files, gzipped and pruned after `keepDays`.
