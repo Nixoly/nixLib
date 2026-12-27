@@ -28,12 +28,14 @@ allprojects {
 
 val publishedModules = setOf("api", "core", "folia")
 
+val buildJdk = JavaLanguageVersion.of(maxOf(21, JavaVersion.current().majorVersion.toInt()))
+
 subprojects {
     apply(plugin = "java")
     apply(plugin = "java-library")
 
     extensions.configure<JavaPluginExtension> {
-        toolchain.languageVersion.set(JavaLanguageVersion.of(21))
+        toolchain.languageVersion.set(buildJdk)
         withSourcesJar()
     }
 

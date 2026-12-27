@@ -882,7 +882,7 @@ turning sidebar titles into packets.
 ./gradlew build            # produces api/core/folia jars
 ```
 
-Toolchain Java 21, output bytecode `--release 17`.
+Toolchain Java 21 or newer, output bytecode `--release 17`.
 
 ## License
 
