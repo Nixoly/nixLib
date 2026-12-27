@@ -27,7 +27,7 @@ repositories {
     exclusiveContent {
         forRepositories(
             ivy {
-                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.0.1")
+                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.1.0")
                 patternLayout { artifact("[artifact]-[revision].[ext]") }
                 metadataSources { artifact() }
             }
@@ -37,9 +37,9 @@ repositories {
 }
 
 dependencies {
-    implementation("dev.nixoly.nixLib:api:2.0.1")
-    implementation("dev.nixoly.nixLib:core:2.0.1")
-    implementation("dev.nixoly.nixLib:folia:2.0.1")
+    implementation("dev.nixoly.nixLib:api:2.1.0")
+    implementation("dev.nixoly.nixLib:core:2.1.0")
+    implementation("dev.nixoly.nixLib:folia:2.1.0")
 }
 ```
 
@@ -82,6 +82,10 @@ Anything that touches disk, a database or the network runs on the library's own 
 the server thread and never on the shared ForkJoin pool. The pool is created by `bootstrap` (size it
 with `NixLib.bootstrap(this, threads)`) and drained by `shutdown`. Bukkit calls stay on the thread
 that owns the player, entity or region.
+
+On servers with Java 21 or newer that work runs on virtual threads, so a slow query no longer makes
+other IO wait. Passing a thread count keeps a fixed pool. `NixLib.get().onShutdown(task)` runs
+something at the start of `shutdown`, before the IO threads stop.
 
 ```java
 Futures.onEntity(Futures.io(() -> loadFromDisk(id)), player)
@@ -299,6 +303,12 @@ A few things happen for you so menus stay cheap and keep the client in sync:
   text, so reopening a menu only rebuilds the items whose placeholders changed. You always get your
   own copy of the stack.
 
+When a menu has many entries, let it build each one the first time its page is shown:
+
+```java
+paged.entries(warps.size(), index -> GuiItem.of(icon(warps.get(index)), ctx -> warps.get(index).visit(ctx.player())));
+```
+
 Large database-backed menus can build only the visible slice with
 `entryWindow(firstEntry, totalEntries)`. Add that page's entries, then open the
 matching page; `totalPages()` still reflects the full result count without
@@ -460,6 +470,32 @@ a load that fails or takes longer than `loginTimeout` refuses the login instead 
 player in with empty data. Quits unload. Only values touched through `modify` or `markDirty` are
 written, and a failed save stays dirty for the next flush. `get` never blocks and never allocates.
 
+### Several servers, one database
+
+With a lock, only one server works on a player's data at a time. When the player switches servers,
+the new one asks the old one to save and let go, then loads. Without it the new server can read the
+row before the old one has written it.
+
+```java
+RedisLock lock = RedisLock.builder("stats").address("127.0.0.1", 6379).connect();
+
+PlayerDataStore<Stats> stats = PlayerDataStore.<Stats>builder("Stats")
+        .loader(this::loadStats)
+        .saver(this::saveStats)
+        .lock(lock, Duration.ofSeconds(8))
+        .build();
+
+stats.close(Duration.ofSeconds(10));   // onDisable, store first
+lock.close();
+```
+
+Use the same prefix on every server that shares the data. If the old server does not let go in time
+the login is refused. A crashed server keeps its players locked until `expiry` runs out, 30 seconds
+by default. Once the data moved on, `modify` on the old server returns `false` and changes nothing.
+If the switch fails and the player stays, the old server loads the data again. Jedis is
+`compileOnly`, so shade it yourself. `DataLock` is the interface to implement for something else
+than Redis.
+
 ## Sidebar and HUD
 
 `Sidebar` gives each player their own scoreboard with up to 15 lines. Lines live in team prefixes,
@@ -512,6 +548,28 @@ Countdown.seconds(10)
         .onCancel(arena::reset)
         .startFor(player);
 ```
+
+## Holograms
+
+Floating text and items made of display entities, without packets or armor stands.
+
+```java
+Hologram shop = Hologram.at(location)
+        .text("&6&lShop", "<gray>Right click to open")
+        .item(new ItemStack(Material.EMERALD))
+        .viewDistance(32)
+        .onClick(menu::open)
+        .show();
+
+shop.line(1, "<red>Closed");
+shop.moveTo(other);
+shop.close();
+```
+
+Text lines next to each other share one entity, and changing a line updates it in place. `onlyFor(player)`
+makes a personal hologram, with `showTo` and `hideFrom` to change who sees it. The entities are never
+saved with the world, come back when their chunk loads, and are removed by `NixLib.shutdown()`.
+Display entities need a 1.19.4+ server; on older ones the hologram keeps its lines and shows nothing.
 
 ## Regions
 
@@ -574,6 +632,12 @@ CommandSpec spec = CommandSpec.builder("eco")
 `offlinePlayer`, `integer`, `decimal`, `bool`, `word`, `greedyString`, `choice`,
 `enumValue`, `world`, `material` and `duration`; anything else is an
 `ArgumentType` that throws `ArgumentException`.
+
+`CommandRegistrar.register(this, spec)` puts it on the server. On Paper 1.20.6 and newer, commands
+registered in `onEnable` become Brigadier commands: the client knows the subcommands, marks a wrong
+number red while the player types and hides what they have no permission for. Your actions, replies
+and tab completion stay the same. Older servers, Spigot and commands registered later use the command
+map. Override `ArgumentType.syntax()` to tell the client more about your own types.
 
 ## Chat prompts
 
@@ -857,6 +921,19 @@ turning sidebar titles into packets.
 - `TimeUtils` - `parse("1d 2h30m")` to a `Duration`, `format(duration)` to
   `1d 2h 30m` with your own unit labels if you like, `formatClock` for
   `01:02:30` and `toTicks` for the scheduler.
+
+## Upgrading from 2.0
+
+- On Paper 1.20.6+ a command registered in `onEnable` can be used once all plugins are enabled, not
+  right after `register` returns.
+- There a command answers players who lack its own permission like an unknown command. Set
+  `onPermissionDenied` to show your message instead.
+- `NixLib.bootstrap(this)` uses virtual threads on Java 21+. Pass a thread count to keep the pool.
+- `PlayerDataStore.modify` also returns `false` after another server took the data over. That only
+  happens with `lock`.
+- Rows of a menu's `content` section are rendered when their page is shown, so their placeholders are
+  read at that moment instead of when the menu opens.
+- `ItemBuilder` writes its changes to the item in `build()` or `cloneStack()`.
 
 ## Upgrading from 1.x
 

@@ -9,7 +9,7 @@ on:
       tag:
         description: Semver tag to build and publish
         required: true
-        default: "2.0.1"
+        default: "2.1.0"
 
 permissions:
   contents: write
@@ -41,28 +41,24 @@ jobs:
             core/build/libs/core-*.jar
             folia/build/libs/folia-*.jar
           body: |
-            2.0.1 fixes problems found in a full review of 2.0.0, adds WorldGuard, Bedrock and config file helpers, and keeps the 2.0.0 API working.
+            Holograms, Brigadier commands and player data that is safe to share between servers.
 
-            - WorldGuard regions, build and PvP checks and custom flags, with safe answers when WorldGuard is missing
-            - Bedrock players are recognised through Floodgate or Geyser
-            - Config files can be used without a config class, with missing keys added, a backup on version changes and a copy of broken files
-            - Shared boss bars with per-player text, progress and visibility
-            - Redis channels that send messages unchanged, and Redis connections notice a server that stops answering
-            - Discord webhooks can join waiting messages, send to several routes, set author and footer icons and stay within Discord's length limits
-            - Discord webhooks retry network errors, and closing one waits at most 5 seconds instead of 30
-            - Confirm menus can be built from config, with confirm and cancel actions
-            - A scheduler wrapper that drops tasks once the plugin shuts down
-            - Expiring caches get put if absent, a lifetime per entry, conditional removal and an eviction callback
-            - Player data is no longer lost when a save fails while the player leaves
-            - Name lookups no longer remember a Mojang outage as an unknown player
-            - Event bus registration can no longer deadlock
-            - Countdowns keep counting when a tick handler fails, and delayed entity tasks are skipped after the entity is gone
-            - Folia tasks no longer fail when the plugin is being disabled
-            - Sign prompts work on Paper 1.21 versions that use the new sign event
-            - Titles, messages, text animations and config potion effects work on 1.16.5 to 1.19.4
-            - Minecraft 26.x versions are recognised
-            - Compact numbers round 999,999 up to 1M and handle negatives, and shortened text never exceeds its limit
-            - `random(x)` in math expressions returns values from 0 to x
+            - Holograms with text, items, clicks and per-player visibility on 1.19.4 and newer
+            - Commands on Paper 1.20.6 and newer are checked and completed by the client while the player types
+            - Player data can be locked through Redis, so switching servers never loads an old copy
+            - Database, file and network work runs on virtual threads on Java 21 and newer
+            - Plugins can run their own cleanup before the library shuts down
+            - Lines with & color codes are parsed about four times faster and use far less memory
+            - Number, duration and text helpers run about 2 to 8 times faster
+            - Config menus open faster, and long paged menus only build the page on screen
+            - Messages with values are built about 14 times faster because each line is parsed once at load
+            - Items with several edits and inventory item checks take about half the time
+            - Explosions no longer rewrite the placed block data once per destroyed block
+            - Throttled log messages no longer pile up in memory when every message has its own key
+            - Saving a config several times in a row always leaves the newest values on disk
+            - Config saves no longer get lost on Windows while another program has the file open
+            - Editing a config while it is reloading is no longer missed
+            - On Folia the library now knows when it is already on the right thread and no longer waits a tick
 
       - name: Publish to GitHub Packages
         continue-on-error: true
