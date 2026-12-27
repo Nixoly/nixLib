@@ -3,6 +3,7 @@ package dev.nixoly.nixlib.proxy;
 import redis.clients.jedis.DefaultJedisClientConfig;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisClientConfig;
+import redis.clients.jedis.RedisClient;
 
 import java.time.Duration;
 import java.util.Objects;
@@ -47,7 +48,12 @@ final class RedisOptions {
                 .password(password)
                 .ssl(ssl)
                 .clientName(name)
+                .serverDefaultProtocol()
                 .build();
+    }
+
+    RedisClient open(JedisClientConfig config) {
+        return RedisClient.builder().hostAndPort(address).clientConfig(config).build();
     }
 
     private static Duration positive(Duration value, String what) {

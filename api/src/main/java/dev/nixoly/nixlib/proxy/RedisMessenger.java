@@ -5,7 +5,7 @@ import dev.nixoly.nixlib.events.Subscription;
 import dev.nixoly.nixlib.utils.LogThrottle;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisClientConfig;
-import redis.clients.jedis.JedisPooled;
+import redis.clients.jedis.RedisClient;
 
 import java.time.Duration;
 import java.util.List;
@@ -26,7 +26,7 @@ public final class RedisMessenger implements AutoCloseable {
     private final boolean receiveOwn;
     private final Executor delivery;
     private final Executor publisher;
-    private final JedisPooled pool;
+    private final RedisClient pool;
     private final Map<String, List<BiConsumer<String, String>>> listeners = new ConcurrentHashMap<>();
     private final RedisSubscriber subscriber;
 
@@ -38,7 +38,7 @@ public final class RedisMessenger implements AutoCloseable {
         this.publisher = builder.publisher;
         RedisOptions options = builder.options;
         JedisClientConfig client = options.client(builder.prefix + "-" + serverId);
-        this.pool = new JedisPooled(options.address, client);
+        this.pool = options.open(client);
         LogThrottle log = new LogThrottle(NixLib.logger(), Duration.ofMinutes(1));
         this.subscriber = new RedisSubscriber(builder.prefix + "-redis-subscriber", options, client, prefix + "*", true, this::receive,
                 reason -> log.warn("lost", "Redis subscriber lost its connection to " + options.address + ", reconnecting: " + reason));

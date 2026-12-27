@@ -5,7 +5,7 @@ import dev.nixoly.nixlib.data.DataLock;
 import dev.nixoly.nixlib.utils.LogThrottle;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisClientConfig;
-import redis.clients.jedis.JedisPooled;
+import redis.clients.jedis.RedisClient;
 import redis.clients.jedis.exceptions.JedisException;
 
 import java.time.Duration;
@@ -32,7 +32,7 @@ public final class RedisLock implements DataLock, AutoCloseable {
     private final String token = UUID.randomUUID().toString();
     private final long ttlMillis;
     private final long trustNanos;
-    private final JedisPooled pool;
+    private final RedisClient pool;
     private final RedisSubscriber requests;
     private final ScheduledExecutorService renewer;
     private final LogThrottle log = new LogThrottle(NixLib.logger(), Duration.ofMinutes(1));
@@ -46,7 +46,7 @@ public final class RedisLock implements DataLock, AutoCloseable {
         this.trustNanos = TimeUnit.MILLISECONDS.toNanos(ttlMillis) / 5 * 4;
         RedisOptions options = builder.options;
         JedisClientConfig client = options.client(builder.prefix + "-lock");
-        this.pool = new JedisPooled(options.address, client);
+        this.pool = options.open(client);
         this.requests = new RedisSubscriber(builder.prefix + "-redis-lock", options, client, prefix + "wanted", false,
                 (channel, id) -> wanted(id),
                 reason -> log.warn("lost", "Redis lock lost its connection to " + options.address + ", reconnecting: " + reason));

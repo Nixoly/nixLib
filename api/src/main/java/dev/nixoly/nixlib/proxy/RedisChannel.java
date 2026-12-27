@@ -3,7 +3,7 @@ package dev.nixoly.nixlib.proxy;
 import dev.nixoly.nixlib.NixLib;
 import dev.nixoly.nixlib.utils.LogThrottle;
 import redis.clients.jedis.HostAndPort;
-import redis.clients.jedis.JedisPooled;
+import redis.clients.jedis.RedisClient;
 import redis.clients.jedis.exceptions.JedisException;
 
 import java.time.Duration;
@@ -23,7 +23,7 @@ public final class RedisChannel implements AutoCloseable {
     private final int maxPerSecond;
     private final LogThrottle log;
     private final BlockingQueue<String> outbox;
-    private final JedisPooled publisher;
+    private final RedisClient publisher;
     private final RedisSubscriber subscriber;
     private final Thread sender;
     private volatile boolean running = true;
@@ -36,7 +36,7 @@ public final class RedisChannel implements AutoCloseable {
         this.maxPerSecond = builder.maxPerSecond;
         this.log = new LogThrottle(builder.logger == null ? NixLib.logger() : builder.logger, Duration.ofMinutes(1));
         this.outbox = new ArrayBlockingQueue<>(builder.maxQueued);
-        this.publisher = new JedisPooled(builder.options.address, builder.options.client(builder.clientName + "-publish"));
+        this.publisher = builder.options.open(builder.options.client(builder.clientName + "-publish"));
         this.subscriber = handler == null ? null : new RedisSubscriber(builder.clientName + "-redis-listen", builder.options,
                 builder.options.client(builder.clientName + "-subscribe"), channel, false,
                 (name, message) -> receive(message),
