@@ -66,8 +66,10 @@ public final class DiscordWebhook implements AutoCloseable {
 
     public CompletableFuture<Void> send(Message message) {
         Objects.requireNonNull(message, "message");
-        String body = message.json(username, avatarUrl);
-        return dispatcher.send(ROUTE, batching ? message : rawMessage(body));
+        if (batching && !message.isEmpty()) {
+            return dispatcher.send(ROUTE, message);
+        }
+        return dispatcher.send(ROUTE, rawMessage(message.json(username, avatarUrl)));
     }
 
     public int queued() {
@@ -83,8 +85,8 @@ public final class DiscordWebhook implements AutoCloseable {
         dispatcher.close();
     }
 
-    static String quote(String text) {
-        StringBuilder out = new StringBuilder(text.length() + 2).append('"');
+    private static void quote(StringBuilder out, String text) {
+        out.append('"');
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
             switch (c) {
@@ -95,14 +97,14 @@ public final class DiscordWebhook implements AutoCloseable {
                 case '\t' -> out.append("\\t");
                 default -> {
                     if (c < 0x20) {
-                        out.append(String.format("\\u%04x", (int) c));
+                        out.append(c < 0x10 ? "\\u000" : "\\u001").append(Character.forDigit(c & 0xF, 16));
                     } else {
                         out.append(c);
                     }
                 }
             }
         }
-        return out.append('"').toString();
+        out.append('"');
     }
 
     public static final class Message {
@@ -326,8 +328,11 @@ public final class DiscordWebhook implements AutoCloseable {
                 out.append(comma ? "," : "").append("\"fields\":[");
                 for (int i = 0; i < fields.size(); i++) {
                     String[] f = fields.get(i);
-                    out.append(i > 0 ? "," : "").append("{\"name\":").append(quote(f[0]))
-                            .append(",\"value\":").append(quote(f[1])).append(",\"inline\":").append(f[2]).append('}');
+                    out.append(i > 0 ? "," : "").append("{\"name\":");
+                    quote(out, f[0]);
+                    out.append(",\"value\":");
+                    quote(out, f[1]);
+                    out.append(",\"inline\":").append(f[2]).append('}');
                 }
                 out.append(']');
             }
@@ -339,7 +344,8 @@ public final class DiscordWebhook implements AutoCloseable {
         if (value == null) {
             return comma;
         }
-        out.append(comma ? "," : "").append('"').append(key).append("\":").append(quote(value));
+        out.append(comma ? "," : "").append('"').append(key).append("\":");
+        quote(out, value);
         return true;
     }
 

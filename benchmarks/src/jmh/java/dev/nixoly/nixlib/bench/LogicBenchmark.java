@@ -5,16 +5,21 @@ import be.seeseemelk.mockbukkit.ServerMock;
 import dev.nixoly.nixlib.NixLib;
 import dev.nixoly.nixlib.collection.ExpiringCache;
 import dev.nixoly.nixlib.concurrent.Profiler;
+import dev.nixoly.nixlib.config.ConfigView;
+import dev.nixoly.nixlib.config.yaml.YamlReader;
 import dev.nixoly.nixlib.display.TextAnimation;
 import dev.nixoly.nixlib.items.ItemBuilder;
 import dev.nixoly.nixlib.items.ItemMatcher;
 import dev.nixoly.nixlib.math.Expression;
+import dev.nixoly.nixlib.serializers.LocationSerializer;
 import dev.nixoly.nixlib.world.PlacedBlocks;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.openjdk.jmh.annotations.Benchmark;
 import org.openjdk.jmh.annotations.BenchmarkMode;
@@ -46,6 +51,10 @@ public class LogicBenchmark {
     private Block placedBlock;
     private Block naturalBlock;
     private long tick;
+    private Inventory backpack;
+    private ConfigView settings;
+    private Location home;
+    private String savedHome;
 
     @Setup
     public void setUp() {
@@ -70,6 +79,13 @@ public class LogicBenchmark {
         }
         placedBlock = world.getBlockAt(7, 65, 3);
         naturalBlock = world.getBlockAt(7, 70, 3);
+        backpack = server.createInventory(null, 36);
+        for (int slot = 0; slot < 36; slot++) {
+            backpack.setItem(slot, slot % 4 == 0 ? matchingSword : slot % 4 == 1 ? new ItemStack(Material.IRON_SWORD) : otherItem);
+        }
+        settings = new ConfigView(YamlReader.read("shop:\n  limits:\n    daily: 64\n    price: 12.5\n    enabled: true\n"));
+        home = new Location(world, 120.53127, 64.0, -88.25, 90.5F, -12.25F);
+        savedHome = LocationSerializer.toString(home);
     }
 
     @TearDown
@@ -116,5 +132,26 @@ public class LogicBenchmark {
     @Benchmark
     public boolean placedBlockMiss() {
         return placed.isPlaced(naturalBlock);
+    }
+
+    @Benchmark
+    public boolean matcherChecksInventory() {
+        return matcher.has(backpack, 3);
+    }
+
+    @Benchmark
+    public double configReads() {
+        return settings.getInt("shop.limits.daily", 1) + settings.getDouble("shop.limits.price", 0D)
+                + (settings.getBoolean("shop.limits.enabled", false) ? 1 : 0);
+    }
+
+    @Benchmark
+    public String locationToText() {
+        return LocationSerializer.toString(home);
+    }
+
+    @Benchmark
+    public Object locationFromText() {
+        return LocationSerializer.fromString(savedHome);
     }
 }

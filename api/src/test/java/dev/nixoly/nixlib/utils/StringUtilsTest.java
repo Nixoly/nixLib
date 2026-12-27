@@ -55,4 +55,21 @@ class StringUtilsTest {
         assertThat(StringUtils.truncate("hello", 2, "...")).isEqualTo("he");
         assertThat(StringUtils.truncate("hello", 3, "...")).isEqualTo("hel");
     }
+
+    enum Odd { _A, B_, C__D, E1_2F }
+
+    @Test
+    void prettyEnumKeepsInnerGaps() {
+        assertThat(StringUtils.prettyEnum(Odd._A)).isEqualTo(" A");
+        assertThat(StringUtils.prettyEnum(Odd.B_)).isEqualTo("B");
+        assertThat(StringUtils.prettyEnum(Odd.C__D)).isEqualTo("C  D");
+        assertThat(StringUtils.prettyEnum(Odd.E1_2F)).isEqualTo("E1 2f");
+    }
+
+    @Test
+    void wrapCollapsesWhitespace() {
+        assertThat(StringUtils.wrap("  one\t two\n\nthree ", 7)).containsExactly("one two", "three");
+        assertThat(StringUtils.wrap("averyveryverylongword end", 5)).containsExactly("averyveryverylongword", "end");
+        assertThat(StringUtils.wrap(" ", 5)).containsExactly("");
+    }
 }

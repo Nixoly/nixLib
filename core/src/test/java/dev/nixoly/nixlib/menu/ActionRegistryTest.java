@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -44,6 +45,16 @@ class ActionRegistryTest {
 
         assertThat(ran).containsExactly("[deny] x");
         assertThat(ctx.halted()).isFalse();
+    }
+
+    @Test
+    void clickActionsIgnoreCaseAndSkipLinesWithoutAToken() {
+        ClickActions actions = ClickActions.parse(Map.of("all", List.of("  [ Record ]  one ", "plain text", "[record]two")));
+
+        actions.dispatch(registry, ActionContext.of(player));
+
+        assertThat(ran).containsExactly("one", "two");
+        assertThat(ClickActions.parse(Map.of("all", List.of("plain text"))).isEmpty()).isFalse();
     }
 
     @Test

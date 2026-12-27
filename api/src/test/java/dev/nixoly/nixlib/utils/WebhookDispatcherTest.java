@@ -130,7 +130,7 @@ class WebhookDispatcherTest {
             return DiscordWebhook.message().content(value);
         })).minInterval(Duration.ZERO).build();
 
-        assertThatThrownBy(() -> dispatcher.send("off", "x").join()).hasMessageContaining("is off");
+        assertThatThrownBy(() -> dispatcher.send("off", "x").join()).hasStackTraceContaining("is off");
         assertThatThrownBy(() -> dispatcher.send("alerts", "broken").join()).hasRootCauseMessage("no template");
         dispatcher.send("alerts", "fine").join();
 

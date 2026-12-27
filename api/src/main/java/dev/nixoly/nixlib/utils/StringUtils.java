@@ -27,11 +27,15 @@ public final class StringUtils {
 
     public static String prettyEnum(Enum<?> value) {
         if (value == null) return "";
-        String[] parts = value.name().toLowerCase(Locale.ROOT).split("_");
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < parts.length; i++) {
-            if (i > 0) sb.append(' ');
-            sb.append(capitalize(parts[i]));
+        String name = value.name();
+        int end = name.length();
+        while (end > 0 && name.charAt(end - 1) == '_') end--;
+        StringBuilder sb = new StringBuilder(end);
+        boolean wordStart = true;
+        for (int i = 0; i < end; i++) {
+            char c = name.charAt(i);
+            sb.append(c == '_' ? ' ' : wordStart ? Character.toUpperCase(c) : Character.toLowerCase(c));
+            wordStart = c == '_';
         }
         return sb.toString();
     }
@@ -43,19 +47,29 @@ public final class StringUtils {
             return out;
         }
         StringBuilder line = new StringBuilder();
-        for (String word : text.split("\\s+")) {
-            if (line.length() == 0) {
-                line.append(word);
-            } else if (line.length() + 1 + word.length() <= maxLineLength) {
-                line.append(' ').append(word);
-            } else {
-                out.add(line.toString());
-                line.setLength(0);
-                line.append(word);
+        int length = text.length();
+        int i = 0;
+        while (i < length) {
+            while (i < length && isSpace(text.charAt(i))) i++;
+            int start = i;
+            while (i < length && !isSpace(text.charAt(i))) i++;
+            if (start == i) break;
+            if (line.length() > 0) {
+                if (line.length() + 1 + i - start <= maxLineLength) {
+                    line.append(' ');
+                } else {
+                    out.add(line.toString());
+                    line.setLength(0);
+                }
             }
+            line.append(text, start, i);
         }
         if (line.length() > 0) out.add(line.toString());
         return out;
+    }
+
+    private static boolean isSpace(char c) {
+        return c == ' ' || c >= '\t' && c <= '\r';
     }
 
     public static String truncate(String s, int max, String ellipsis) {

@@ -5,6 +5,7 @@ import dev.nixoly.nixlib.events.Subscription;
 import org.bukkit.Chunk;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.event.EventPriority;
@@ -24,6 +25,7 @@ import org.bukkit.plugin.Plugin;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -70,9 +72,9 @@ public final class PlacedBlocks implements AutoCloseable {
         subscriptions.add(Events.listen(EntityChangeBlockEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
                 .handler(event -> unmark(event.getBlock())));
         subscriptions.add(Events.listen(EntityExplodeEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
-                .handler(event -> event.blockList().forEach(this::unmark)));
+                .handler(event -> unmarkAll(event.blockList())));
         subscriptions.add(Events.listen(BlockExplodeEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
-                .handler(event -> event.blockList().forEach(this::unmark)));
+                .handler(event -> unmarkAll(event.blockList())));
         subscriptions.add(Events.listen(BlockPistonExtendEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
                 .handler(event -> shift(event.getBlocks(), event.getDirection())));
         subscriptions.add(Events.listen(BlockPistonRetractEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
@@ -90,8 +92,7 @@ public final class PlacedBlocks implements AutoCloseable {
     }
 
     public boolean isPlaced(Block block) {
-        int[] marks = marks(block.getChunk());
-        return marks.length > 0 && Arrays.binarySearch(marks, pack(block)) >= 0;
+        return marked(marks(block), block);
     }
 
     public void mark(Block block) {
@@ -101,8 +102,7 @@ public final class PlacedBlocks implements AutoCloseable {
     }
 
     private void markRaw(Block block) {
-        Chunk chunk = block.getChunk();
-        int[] marks = marks(chunk);
+        int[] marks = marks(block);
         int packed = pack(block);
         int at = Arrays.binarySearch(marks, packed);
         if (at >= 0) {
@@ -113,23 +113,42 @@ public final class PlacedBlocks implements AutoCloseable {
         System.arraycopy(marks, 0, next, 0, insert);
         next[insert] = packed;
         System.arraycopy(marks, insert, next, insert + 1, marks.length - insert);
-        store(chunk, next);
+        store(block.getChunk(), next);
     }
 
     public void unmark(Block block) {
-        Chunk chunk = block.getChunk();
+        if (isPlaced(block)) {
+            unmarkIn(block.getChunk(), List.of(block));
+        }
+    }
+
+    private void unmarkAll(List<Block> blocks) {
+        Map<ChunkId, List<Block>> byChunk = new HashMap<>();
+        for (Block block : blocks) {
+            if (isPlaced(block)) {
+                byChunk.computeIfAbsent(ChunkId.of(block), id -> new ArrayList<>()).add(block);
+            }
+        }
+        for (List<Block> gone : byChunk.values()) {
+            unmarkIn(gone.get(0).getChunk(), gone);
+        }
+    }
+
+    private void unmarkIn(Chunk chunk, List<Block> gone) {
+        int[] removed = new int[gone.size()];
+        for (int i = 0; i < removed.length; i++) {
+            removed[i] = pack(gone.get(i));
+        }
+        Arrays.sort(removed);
         int[] marks = marks(chunk);
-        if (marks.length == 0) {
-            return;
+        int[] next = new int[marks.length];
+        int kept = 0;
+        for (int mark : marks) {
+            if (Arrays.binarySearch(removed, mark) < 0) {
+                next[kept++] = mark;
+            }
         }
-        int at = Arrays.binarySearch(marks, pack(block));
-        if (at < 0) {
-            return;
-        }
-        int[] next = new int[marks.length - 1];
-        System.arraycopy(marks, 0, next, 0, at);
-        System.arraycopy(marks, at + 1, next, at, marks.length - at - 1);
-        store(chunk, next);
+        store(chunk, Arrays.copyOf(next, kept));
     }
 
     public int count(Chunk chunk) {
@@ -143,24 +162,26 @@ public final class PlacedBlocks implements AutoCloseable {
                 moved.add(block);
             }
         }
-        for (Block block : moved) {
-            unmark(block);
-        }
+        unmarkAll(moved);
         for (Block block : moved) {
             markRaw(block.getRelative(direction));
         }
     }
 
+    private int[] marks(Block block) {
+        int[] cached = loaded.get(ChunkId.of(block));
+        return cached != null ? cached : marks(block.getChunk());
+    }
+
     private int[] marks(Chunk chunk) {
-        ChunkId id = ChunkId.of(chunk);
-        int[] cached = loaded.get(id);
-        if (cached != null) {
-            return cached;
-        }
-        int[] stored = chunk.getPersistentDataContainer().get(key, PersistentDataType.INTEGER_ARRAY);
-        int[] marks = stored == null ? EMPTY : stored;
-        loaded.put(id, marks);
-        return marks;
+        return loaded.computeIfAbsent(ChunkId.of(chunk), id -> {
+            int[] stored = chunk.getPersistentDataContainer().get(key, PersistentDataType.INTEGER_ARRAY);
+            return stored == null ? EMPTY : stored;
+        });
+    }
+
+    private static boolean marked(int[] marks, Block block) {
+        return marks.length > 0 && Arrays.binarySearch(marks, pack(block)) >= 0;
     }
 
     private void store(Chunk chunk, int[] marks) {
@@ -178,7 +199,15 @@ public final class PlacedBlocks implements AutoCloseable {
 
     private record ChunkId(UUID world, long key) {
         static ChunkId of(Chunk chunk) {
-            return new ChunkId(chunk.getWorld().getUID(), ((long) chunk.getX() << 32) | (chunk.getZ() & 0xFFFFFFFFL));
+            return of(chunk.getWorld(), chunk.getX(), chunk.getZ());
+        }
+
+        static ChunkId of(Block block) {
+            return of(block.getWorld(), block.getX() >> 4, block.getZ() >> 4);
+        }
+
+        private static ChunkId of(World world, int x, int z) {
+            return new ChunkId(world.getUID(), ((long) x << 32) | (z & 0xFFFFFFFFL));
         }
     }
 }

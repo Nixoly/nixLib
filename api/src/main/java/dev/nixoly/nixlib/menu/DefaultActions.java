@@ -18,11 +18,15 @@ import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 final class DefaultActions {
 
     private static final int MAX_EXP = 1_000_000;
+    private static final Pattern SPACES = Pattern.compile("\\s+");
 
     private DefaultActions() {
     }
@@ -45,17 +49,9 @@ final class DefaultActions {
 
         registry.register("placeholder", (ctx, arg) -> Integrations.parsePlaceholders(ctx.player(), arg));
 
-        registry.register("sound", (ctx, arg) -> playSound(ctx.player(), arg));
-        registry.register("broadcastsound", (ctx, arg) -> {
-            for (Player online : Bukkit.getOnlinePlayers()) {
-                playSound(online, arg);
-            }
-        });
-        registry.register("broadcastsoundworld", (ctx, arg) -> {
-            for (Player online : ctx.player().getWorld().getPlayers()) {
-                playSound(online, arg);
-            }
-        });
+        registry.register("sound", (ctx, arg) -> playSound(List.of(ctx.player()), arg));
+        registry.register("broadcastsound", (ctx, arg) -> playSound(Bukkit.getOnlinePlayers(), arg));
+        registry.register("broadcastsoundworld", (ctx, arg) -> playSound(ctx.player().getWorld().getPlayers(), arg));
 
         registry.register("confirm", (ctx, arg) -> ConfirmGui.answer(ctx.gui(), ctx.player(), true));
         registry.register("cancel", (ctx, arg) -> ConfirmGui.answer(ctx.gui(), ctx.player(), false));
@@ -147,14 +143,16 @@ final class DefaultActions {
         }
     }
 
-    private static void playSound(Player player, String arg) {
-        String[] parts = arg.trim().split("\\s+");
+    private static void playSound(Collection<? extends Player> players, String arg) {
+        String[] parts = SPACES.split(arg.trim());
         if (parts.length == 0 || parts[0].isEmpty()) {
             return;
         }
         float volume = parts.length > 1 ? parseFloat(parts[1], 1.0f) : 1.0f;
         float pitch = parts.length > 2 ? parseFloat(parts[2], 1.0f) : 1.0f;
-        SoundUtils.playSound(player, parts[0], volume, pitch);
+        for (Player player : players) {
+            SoundUtils.playSound(player, parts[0], volume, pitch);
+        }
     }
 
     private static void exp(Player player, String arg, boolean give) {
@@ -178,7 +176,7 @@ final class DefaultActions {
     }
 
     private static void meta(Plugin plugin, Player player, String arg) {
-        String[] parts = arg.trim().split("\\s+", 4);
+        String[] parts = SPACES.split(arg.trim(), 4);
         if (parts.length < 3) {
             return;
         }
@@ -235,8 +233,14 @@ final class DefaultActions {
     }
 
     private static String sanitizeKey(String raw) {
-        String key = raw.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_./-]", "_");
-        return key.isEmpty() ? "meta" : key;
+        char[] key = raw.trim().toLowerCase(Locale.ROOT).toCharArray();
+        for (int i = 0; i < key.length; i++) {
+            char c = key[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '/' || c == '-')) {
+                key[i] = '_';
+            }
+        }
+        return key.length == 0 ? "meta" : new String(key);
     }
 
     static double positiveAmount(String arg, String action) {

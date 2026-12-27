@@ -24,6 +24,8 @@ import java.util.function.Consumer;
 public final class ItemBuilder {
 
     private final ItemStack item;
+    private ItemMeta pending;
+    private boolean handedOut;
 
     private ItemBuilder(ItemStack item) {
         this.item = item;
@@ -42,6 +44,7 @@ public final class ItemBuilder {
     }
 
     public ItemBuilder amount(int amount) {
+        applyPending();
         item.setAmount(Math.max(1, Math.min(amount, item.getMaxStackSize())));
         return this;
     }
@@ -80,6 +83,7 @@ public final class ItemBuilder {
     }
 
     public ItemBuilder unsafeEnchant(Enchantment enchantment, int level) {
+        applyPending();
         item.addUnsafeEnchantment(enchantment, level);
         return this;
     }
@@ -132,6 +136,7 @@ public final class ItemBuilder {
     }
 
     public ItemBuilder hideTooltip(boolean hide) {
+        applyPending();
         ItemMeta meta = item.getItemMeta();
         if (meta == null) {
             return this;
@@ -185,19 +190,33 @@ public final class ItemBuilder {
     }
 
     public ItemStack build() {
+        applyPending();
+        handedOut = true;
         return item;
     }
 
     public ItemStack cloneStack() {
+        applyPending();
         return item.clone();
     }
 
     private ItemBuilder mutate(Consumer<ItemMeta> op) {
-        ItemMeta meta = item.getItemMeta();
-        if (meta != null) {
-            op.accept(meta);
-            item.setItemMeta(meta);
+        if (pending == null) {
+            pending = item.getItemMeta();
+        }
+        if (pending != null) {
+            op.accept(pending);
+            if (handedOut) {
+                applyPending();
+            }
         }
         return this;
+    }
+
+    private void applyPending() {
+        if (pending != null) {
+            item.setItemMeta(pending);
+            pending = null;
+        }
     }
 }

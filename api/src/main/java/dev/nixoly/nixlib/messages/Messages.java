@@ -46,13 +46,14 @@ public final class Messages {
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{([A-Za-z0-9_.-]+)}");
     private static final String VERSION_KEY = "config-version";
     private static final String PREFIX_KEY = "prefix";
+    private static final int MAX_CLIENT_LOCALES = 256;
 
     private final Plugin plugin;
     private final String folder;
     private final String defaultLocale;
     private final Set<String> reportedMissing = ConcurrentHashMap.newKeySet();
     private final BiFunction<CommandSender, String, String> placeholders;
-    private volatile Map<String, Map<String, Entry>> locales = Map.of();
+    private volatile Tables tables = new Tables(Map.of());
 
     private Messages(Builder builder) {
         this.plugin = builder.plugin;
@@ -123,12 +124,12 @@ public final class Messages {
     }
 
     public boolean has(String key) {
-        Map<String, Entry> table = locales.get(defaultLocale);
+        Map<String, Entry> table = tables.byName.get(defaultLocale);
         return table != null && table.containsKey(key);
     }
 
     public Set<String> locales() {
-        return locales.keySet();
+        return tables.byName.keySet();
     }
 
     public CompletableFuture<Void> reloadAsync() {
@@ -174,7 +175,7 @@ public final class Messages {
         for (Map.Entry<String, Map<String, String>> locale : raw.entrySet()) {
             loaded.put(locale.getKey(), compile(locale.getValue(), raw.get(defaultLocale)));
         }
-        locales = Map.copyOf(loaded);
+        tables = new Tables(Map.copyOf(loaded));
         reportedMissing.clear();
     }
 
@@ -184,6 +185,9 @@ public final class Messages {
             return line.render(values);
         }
         String resolved = resolver.apply(target, line.template);
+        if (line.template.equals(resolved)) {
+            return line.render(values);
+        }
         return line.hasArgs
                 ? ColorUtils.miniMessage(ColorUtils.convertLegacy(resolved), Line.arguments(values))
                 : ColorUtils.translate(resolved);
@@ -208,28 +212,33 @@ public final class Messages {
     }
 
     private Entry find(CommandSender target, String key) {
-        Map<String, Map<String, Entry>> current = locales;
-        if (target instanceof Player player) {
-            Locale locale = player.locale();
-            String full = normalize(locale.toString());
-            Entry entry = lookup(current, full, key);
+        Tables current = tables;
+        Locale locale = target instanceof Player player ? player.locale() : Locale.ROOT;
+        List<Map<String, Entry>> chain = current.byClient.get(locale);
+        if (chain == null) {
+            chain = chain(current.byName, locale);
+            if (current.byClient.size() < MAX_CLIENT_LOCALES) {
+                current.byClient.put(locale, chain);
+            }
+        }
+        for (int i = 0; i < chain.size(); i++) {
+            Entry entry = chain.get(i).get(key);
             if (entry != null) {
                 return entry;
             }
-            String language = normalize(locale.getLanguage());
-            if (!language.equals(full)) {
-                entry = lookup(current, language, key);
-                if (entry != null) {
-                    return entry;
-                }
-            }
         }
-        return lookup(current, defaultLocale, key);
+        return null;
     }
 
-    private static Entry lookup(Map<String, Map<String, Entry>> current, String locale, String key) {
-        Map<String, Entry> table = current.get(locale);
-        return table == null ? null : table.get(key);
+    private List<Map<String, Entry>> chain(Map<String, Map<String, Entry>> byName, Locale locale) {
+        List<Map<String, Entry>> chain = new ArrayList<>(3);
+        for (String name : List.of(normalize(locale.toString()), normalize(locale.getLanguage()), defaultLocale)) {
+            Map<String, Entry> table = byName.get(name);
+            if (table != null && !chain.contains(table)) {
+                chain.add(table);
+            }
+        }
+        return chain;
     }
 
     private Component missing(String key) {
@@ -308,6 +317,13 @@ public final class Messages {
         return locale.toLowerCase(Locale.ROOT).replace('-', '_');
     }
 
+    private record Tables(Map<String, Map<String, Entry>> byName, Map<Locale, List<Map<String, Entry>>> byClient) {
+
+        Tables(Map<String, Map<String, Entry>> byName) {
+            this(byName, new ConcurrentHashMap<>());
+        }
+    }
+
     private record Entry(List<Line> lines) {
 
         static Entry of(String text, String prefix) {
@@ -349,14 +365,14 @@ public final class Messages {
         }
     }
 
-    private record Line(Kind kind, String template, String miniTemplate, boolean hasArgs) {
+    private record Line(Kind kind, String template, String miniTemplate, boolean hasArgs, ParsedLine parsed) {
 
         static Line of(String raw, String prefix) {
             Kind kind = Kind.of(raw);
             boolean tagged = kind != Kind.CHAT || raw.regionMatches(true, 0, Kind.CHAT.tag, 0, Kind.CHAT.tag.length());
             String text = tagged ? raw.substring(kind.tag.length()).stripLeading() : raw;
             if (kind == Kind.SOUND) {
-                return new Line(kind, text, null, false);
+                return new Line(kind, text, null, false, null);
             }
             Matcher m = PLACEHOLDER.matcher(text);
             StringBuilder out = new StringBuilder(text.length() + 16);
@@ -374,14 +390,18 @@ public final class Messages {
             }
             m.appendTail(out);
             String template = out.toString();
-            return new Line(kind, template, args ? ColorUtils.convertLegacy(template) : null, args);
+            if (!args) {
+                return new Line(kind, template, null, false, null);
+            }
+            String miniTemplate = ColorUtils.convertLegacy(template);
+            return new Line(kind, template, miniTemplate, true, ParsedLine.of(miniTemplate));
         }
 
         Component render(Map<String, Object> values) {
             if (!hasArgs) {
                 return ColorUtils.translate(template);
             }
-            return ColorUtils.miniMessage(miniTemplate, arguments(values));
+            return parsed != null ? parsed.fill(values) : ColorUtils.miniMessage(miniTemplate, arguments(values));
         }
 
         static TagResolver arguments(Map<String, Object> values) {

@@ -17,4 +17,5 @@ dependencies {
     testImplementation("com.zaxxer:HikariCP:5.1.0")
     testImplementation("org.xerial:sqlite-jdbc:3.46.0.0")
     testImplementation("redis.clients:jedis:5.1.5")
+    testImplementation("com.github.fppt:jedis-mock:1.1.22") { exclude(group = "redis.clients") }
 }

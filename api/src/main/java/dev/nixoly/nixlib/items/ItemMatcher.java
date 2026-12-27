@@ -106,23 +106,42 @@ public final class ItemMatcher implements Predicate<ItemStack> {
     }
 
     public boolean has(Inventory inventory, int amount) {
-        return count(inventory) >= amount;
+        if (amount <= 0) {
+            return true;
+        }
+        int found = 0;
+        for (ItemStack stack : inventory.getContents()) {
+            if (test(stack)) {
+                found += stack.getAmount();
+                if (found >= amount) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public boolean take(Inventory inventory, int amount) {
         if (amount <= 0) {
             return true;
         }
-        if (!has(inventory, amount)) {
+        ItemStack[] contents = inventory.getContents();
+        int[] matching = new int[contents.length];
+        int matches = 0;
+        int found = 0;
+        for (int slot = 0; slot < contents.length && found < amount; slot++) {
+            if (test(contents[slot])) {
+                matching[matches++] = slot;
+                found += contents[slot].getAmount();
+            }
+        }
+        if (found < amount) {
             return false;
         }
         int left = amount;
-        ItemStack[] contents = inventory.getContents();
-        for (int slot = 0; slot < contents.length && left > 0; slot++) {
+        for (int i = 0; i < matches; i++) {
+            int slot = matching[i];
             ItemStack stack = contents[slot];
-            if (!test(stack)) {
-                continue;
-            }
             int used = Math.min(left, stack.getAmount());
             left -= used;
             if (used == stack.getAmount()) {

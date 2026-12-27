@@ -195,6 +195,36 @@ class ConfigMenuTest {
     }
 
     @Test
+    void refreshReevaluatesItemsAndClearsHiddenOnes() {
+        menus.register("gate", yaml("""
+                rows: 1
+                click-cooldown: 0
+                items:
+                  button:
+                    material: LEVER
+                    slot: 0
+                    actions: ["[refresh]"]
+                  locked:
+                    material: IRON_DOOR
+                    name: "Level {player} {who}"
+                    slots: [2, 3]
+                    view-requirement: ["[level] 5"]
+                """));
+        PlayerMock player = server.addPlayer("Steve");
+        player.setLevel(9);
+        menus.get("gate").open(player, Map.of("who", "guest", "player", "ignored"));
+        assertThat(name(top(player).getItem(2))).isEqualTo("Level Steve guest");
+        assertThat(top(player).getItem(3)).isEqualTo(top(player).getItem(2));
+
+        player.setLevel(1);
+        click(player, 0);
+
+        assertThat(top(player).getItem(0).getType()).isEqualTo(Material.LEVER);
+        assertThat(top(player).getItem(2)).isNull();
+        assertThat(top(player).getItem(3)).isNull();
+    }
+
+    @Test
     void folderLoadSkipsBrokenFiles() throws Exception {
         Path folder = plugin.getDataFolder().toPath().resolve("menus");
         Files.createDirectories(folder);
@@ -226,5 +256,31 @@ class ConfigMenuTest {
                 slot, ClickType.LEFT, InventoryAction.PICKUP_ALL);
         server.getPluginManager().callEvent(event);
         server.getScheduler().performTicks(1);
+    }
+
+    @Test
+    void openMenuKeepsItsRowsWhenTheProviderListShrinks() {
+        List<Map<String, String>> live = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            live.add(Map.of("name", "warp" + i));
+        }
+        menus.provider("warps", player -> live);
+        menus.register("warps", yaml("""
+                rows: 1
+                click-cooldown: 0
+                content:
+                  provider: warps
+                  slots: [0-2]
+                  item: {material: ENDER_PEARL, name: "{name}"}
+                  previous-page: {slot: 7, material: ARROW, name: Back}
+                  next-page: {slot: 8, material: ARROW, name: Next}
+                """));
+        PlayerMock player = server.addPlayer();
+        menus.open(player, "warps");
+        live.clear();
+
+        click(player, 8);
+
+        assertThat(name(top(player).getItem(0))).isEqualTo("warp3");
     }
 }

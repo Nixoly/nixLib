@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
@@ -34,6 +35,10 @@ public abstract class Config {
 
     private Path file;
     private final List<String> warnings = new ArrayList<>();
+    private volatile long settled;
+    private final Object writing = new Object();
+    private long snapshots;
+    private long newestWritten;
 
     protected Config() {
         this.fields = ConfigField.scan(getClass());
@@ -57,8 +62,12 @@ public abstract class Config {
         return file;
     }
 
+    final long settledChecksum() {
+        return settled;
+    }
+
     public final void load(Path file) {
-        String pending = apply(file, read(file));
+        Snapshot pending = apply(file, read(file));
         if (pending != null) {
             write(pending);
         }
@@ -72,17 +81,13 @@ public abstract class Config {
         Executor io = ioExecutor();
         return CompletableFuture.supplyAsync(() -> read(file), io)
                 .thenApplyAsync(loaded -> {
-                    String pending = apply(file, loaded);
+                    Snapshot pending = apply(file, loaded);
                     if (afterApply != null) {
                         afterApply.run();
                     }
-                    return pending;
+                    return new WriteBack(loaded.text(), pending);
                 }, applyExecutor())
-                .thenAcceptAsync(pending -> {
-                    if (pending != null) {
-                        write(pending);
-                    }
-                }, io);
+                .thenAcceptAsync(this::writeBack, io);
     }
 
     public final CompletableFuture<Void> reloadAsync() {
@@ -96,8 +101,19 @@ public abstract class Config {
         if (file == null) {
             return CompletableFuture.failedFuture(new ConfigException("no file bound; call load(path) first"));
         }
-        String text = dump();
-        return CompletableFuture.runAsync(() -> write(text), ioExecutor());
+        Snapshot now = snapshot();
+        return CompletableFuture.runAsync(() -> write(now), ioExecutor());
+    }
+
+    private void writeBack(WriteBack change) {
+        if (change.pending() == null) {
+            return;
+        }
+        synchronized (writing) {
+            if (Objects.equals(YamlFiles.readOrNull(file), change.source())) {
+                write(change.pending());
+            }
+        }
     }
 
     private static Loaded read(Path file) {
@@ -112,16 +128,21 @@ public abstract class Config {
         }
     }
 
-    private String apply(Path file, Loaded loaded) {
+    private Snapshot apply(Path file, Loaded loaded) {
         this.file = file;
         if (loaded.text() == null) {
             warnings.clear();
             onLoad();
-            return dump();
+            return snapshot();
         }
         applyData(loaded.data());
-        String dumped = dump();
-        return YamlFiles.sameContent(dumped, loaded.text()) ? null : dumped;
+        settled = YamlFiles.checksum(loaded.text());
+        Snapshot applied = snapshot();
+        return YamlFiles.sameContent(applied.text(), loaded.text()) ? null : applied;
+    }
+
+    private synchronized Snapshot snapshot() {
+        return new Snapshot(++snapshots, dump());
     }
 
     private static Executor ioExecutor() {
@@ -133,6 +154,12 @@ public abstract class Config {
     }
 
     private record Loaded(String text, Map<String, Object> data) {
+    }
+
+    private record WriteBack(String source, Snapshot pending) {
+    }
+
+    private record Snapshot(long number, String text) {
     }
 
     public final void loadFromString(String text) {
@@ -201,14 +228,23 @@ public abstract class Config {
 
     public final void save() {
         if (file == null) throw new ConfigException("no file bound; call load(path) first");
-        write(dump());
+        write(snapshot());
     }
 
-    private void write(String text) {
-        try {
-            YamlFiles.writeAtomically(file, text);
-        } catch (IOException e) {
-            throw new ConfigException("failed to save " + file, e);
+    private void write(Snapshot snapshot) {
+        synchronized (writing) {
+            if (snapshot.number() < newestWritten) {
+                return;
+            }
+            long before = settled;
+            settled = YamlFiles.checksum(snapshot.text());
+            try {
+                YamlFiles.writeAtomically(file, snapshot.text());
+                newestWritten = snapshot.number();
+            } catch (IOException e) {
+                settled = before;
+                throw new ConfigException("failed to save " + file + " (" + e + ")", e);
+            }
         }
     }
 

@@ -43,23 +43,27 @@ public final class ConfigView {
     }
 
     public boolean getBoolean(String path, boolean fallback) {
-        return get(path, Boolean.class, fallback);
+        Object raw = get(path);
+        return raw instanceof Boolean value ? value : coerce(raw, Boolean.class, fallback);
     }
 
     public int getInt(String path, int fallback) {
-        return get(path, Integer.class, fallback);
+        Object raw = get(path);
+        return raw instanceof Integer value ? value : coerce(raw, Integer.class, fallback);
     }
 
     public long getLong(String path, long fallback) {
-        return get(path, Long.class, fallback);
+        Object raw = get(path);
+        return raw instanceof Integer || raw instanceof Long ? ((Number) raw).longValue() : coerce(raw, Long.class, fallback);
     }
 
     public double getDouble(String path, double fallback) {
-        return get(path, Double.class, fallback);
+        Object raw = get(path);
+        return raw instanceof Integer || raw instanceof Double ? ((Number) raw).doubleValue() : coerce(raw, Double.class, fallback);
     }
 
     public <E extends Enum<E>> E getEnum(String path, E fallback) {
-        return get(path, fallback.getDeclaringClass(), fallback);
+        return coerce(get(path), fallback.getDeclaringClass(), fallback);
     }
 
     public Duration getDuration(String path, Duration fallback) {
@@ -121,8 +125,8 @@ public final class ConfigView {
         return data.isEmpty();
     }
 
-    private <T> T get(String path, Class<T> type, T fallback) {
-        return TypeCoercion.coerce(get(path), type).map(type::cast).orElse(fallback);
+    private static <T> T coerce(Object raw, Class<T> type, T fallback) {
+        return raw == null ? fallback : TypeCoercion.coerce(raw, type).map(type::cast).orElse(fallback);
     }
 
     @SuppressWarnings("unchecked")

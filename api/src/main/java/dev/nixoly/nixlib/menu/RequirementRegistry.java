@@ -53,7 +53,11 @@ public final class RequirementRegistry {
     }
 
     static double number(ActionContext ctx, String raw) {
-        String text = ctx.apply(raw).trim().replace(",", "").replace("_", "");
+        return number(ctx.apply(raw).trim());
+    }
+
+    private static double number(String value) {
+        String text = value.replace(",", "").replace("_", "");
         try {
             return Double.parseDouble(text);
         } catch (NumberFormatException e) {
@@ -167,9 +171,9 @@ public final class RequirementRegistry {
             String b = ctx.apply(right).trim();
             switch (op) {
                 case "==":
-                    return numeric(a, b) ? number(ctx, a) == number(ctx, b) : a.equals(b);
+                    return numeric(a, b) ? number(a) == number(b) : a.equals(b);
                 case "!=":
-                    return numeric(a, b) ? number(ctx, a) != number(ctx, b) : !a.equals(b);
+                    return numeric(a, b) ? number(a) != number(b) : !a.equals(b);
                 case "~=":
                     return a.equalsIgnoreCase(b);
                 case "contains":
@@ -181,8 +185,8 @@ public final class RequirementRegistry {
                 case "matches":
                     return regex.matcher(a).matches();
                 default:
-                    double x = number(ctx, a);
-                    double y = number(ctx, b);
+                    double x = number(a);
+                    double y = number(b);
                     return switch (op) {
                         case ">" -> x > y;
                         case "<" -> x < y;

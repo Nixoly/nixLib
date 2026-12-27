@@ -1,5 +1,6 @@
 package dev.nixoly.nixlib.serializers;
 
+import dev.nixoly.nixlib.utils.NumberUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -14,15 +15,12 @@ public final class LocationSerializer {
         if (location == null) return null;
         World world = location.getWorld();
         String worldName = world == null ? "" : world.getName();
-        return String.format(java.util.Locale.ROOT,
-                "%s;%.4f;%.4f;%.4f;%.2f;%.2f",
-                worldName,
-                location.getX(),
-                location.getY(),
-                location.getZ(),
-                location.getYaw(),
-                location.getPitch()
-        );
+        return worldName
+                + ';' + NumberUtils.formatFixed(location.getX(), 4)
+                + ';' + NumberUtils.formatFixed(location.getY(), 4)
+                + ';' + NumberUtils.formatFixed(location.getZ(), 4)
+                + ';' + NumberUtils.formatFixed(location.getYaw(), 2)
+                + ';' + NumberUtils.formatFixed(location.getPitch(), 2);
     }
 
     public static Optional<Location> fromString(String input) {

@@ -8,6 +8,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.Plugin;
 
@@ -45,10 +46,16 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         }
     }
 
+    private static final long LOCK_RETRY_MS = 100L;
+    private static final long RECLAIM_MS = 3000L;
+    private static final long NO_SHOW_MS = 300_000L;
+
     private final String name;
     private final Function<UUID, T> loader;
     private final Saver<T> saver;
     private final Logger logger;
+    private final DataLock lock;
+    private final Duration lockWait;
     private final Duration loginTimeout;
     private final Component loginFailure;
     private final ScheduledThreadPoolExecutor worker;
@@ -56,12 +63,15 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     private final ScheduledFuture<?> autoFlush;
     private final Map<UUID, Entry<T>> entries = new ConcurrentHashMap<>();
     private volatile Listener listener;
+    private volatile boolean reclaimFailing;
 
     private PlayerDataStore(Builder<T> builder) {
         this.name = builder.name;
         this.loader = builder.loader;
         this.saver = builder.saver;
         this.logger = builder.logger;
+        this.lock = builder.lock;
+        this.lockWait = builder.lockWait;
         this.loginTimeout = builder.loginTimeout;
         this.loginFailure = builder.loginFailure;
         this.worker = new ScheduledThreadPoolExecutor(1, runnable -> {
@@ -83,6 +93,9 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         this.autoFlush = period > 0L
                 ? worker.scheduleWithFixedDelay(this::flushNow, period, period, TimeUnit.MILLISECONDS)
                 : null;
+        if (lock != null) {
+            lock.onRequest(id -> later(() -> handOver(id), 0L));
+        }
     }
 
     public static <T> Builder<T> builder(String name) {
@@ -112,9 +125,13 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             Entry<T> entry = entries.get(id);
             if (entry != null) {
                 synchronized (entry) {
-                    if (!entry.removed) {
+                    if (!entry.removed && !entry.handedOver) {
                         entry.released = false;
                         return entry.future;
+                    }
+                    if (entry.handedOver) {
+                        entry.removed = true;
+                        entries.remove(id, entry);
                     }
                 }
                 continue;
@@ -123,17 +140,137 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             if (entries.putIfAbsent(id, created) != null) {
                 continue;
             }
-            submit(loaders, () -> {
-                try {
-                    T value = Objects.requireNonNull(loader.apply(id), "loader returned null for " + id);
-                    created.value = value;
-                    created.future.complete(value);
-                } catch (Throwable error) {
-                    discard(id, created);
-                    created.future.completeExceptionally(error);
-                }
-            }, created.future);
+            begin(id, created, System.nanoTime() + lockWait.toNanos());
             return created.future;
+        }
+    }
+
+    private void begin(UUID id, Entry<T> entry, long deadline) {
+        submit(loaders, () -> {
+            try {
+                if (lock != null && !lock.tryAcquire(id)) {
+                    if (System.nanoTime() - deadline >= 0L) {
+                        throw new IllegalStateException(id + " is still in use on another server");
+                    }
+                    lock.request(id);
+                    worker.schedule(() -> begin(id, entry, deadline), LOCK_RETRY_MS, TimeUnit.MILLISECONDS);
+                    return;
+                }
+                T value = Objects.requireNonNull(loader.apply(id), "loader returned null for " + id);
+                boolean abandoned;
+                synchronized (entry) {
+                    entry.value = value;
+                    abandoned = entry.removed;
+                }
+                entry.future.complete(value);
+                if (abandoned) {
+                    unlock(id);
+                }
+            } catch (Throwable error) {
+                discard(id, entry);
+                entry.future.completeExceptionally(error);
+                unlock(id);
+            }
+        }, entry.future);
+    }
+
+    private void handOver(UUID id) {
+        Entry<T> entry = entries.get(id);
+        if (entry == null) {
+            unlock(id);
+            return;
+        }
+        synchronized (entry) {
+            if (entry.handedOver || entry.removed || entry.value == null) {
+                return;
+            }
+            entry.handedOver = true;
+        }
+        if (!saveIfDirty(id, entry)) {
+            entry.handedOver = false;
+            return;
+        }
+        lock.release(id);
+        later(() -> reclaim(id, entry), RECLAIM_MS);
+    }
+
+    private void reclaim(UUID id, Entry<T> entry) {
+        if (entries.get(id) != entry || !entry.handedOver) {
+            return;
+        }
+        try {
+            if (!lock.tryAcquire(id)) {
+                later(() -> reclaim(id, entry), RECLAIM_MS);
+                return;
+            }
+            T fresh = Objects.requireNonNull(loader.apply(id), "loader returned null for " + id);
+            synchronized (entry) {
+                entry.value = fresh;
+                entry.future = CompletableFuture.completedFuture(fresh);
+                entry.saved = entry.changes.get();
+                entry.handedOver = false;
+            }
+            reclaimFailing = false;
+        } catch (RuntimeException error) {
+            if (!reclaimFailing) {
+                reclaimFailing = true;
+                report("Taking " + id + " back from another server failed, retrying every " + RECLAIM_MS + " ms", error);
+            }
+            unlock(id, entry);
+            later(() -> reclaim(id, entry), RECLAIM_MS);
+            return;
+        }
+        if (entries.get(id) != entry) {
+            unlock(id);
+        }
+    }
+
+    private void unlock(UUID id) {
+        unlock(id, null);
+    }
+
+    private void unlock(UUID id, Entry<T> expected) {
+        if (lock != null) {
+            entries.compute(id, (key, current) -> {
+                if (current == expected) {
+                    lock.release(id);
+                }
+                return current;
+            });
+        }
+    }
+
+    private boolean mayWrite(UUID id, Entry<T> entry) {
+        if (lock == null || lock.held(id)) {
+            return true;
+        }
+        synchronized (entry) {
+            entry.handedOver = true;
+            entry.saved = entry.changes.get();
+        }
+        report("Lost the lock for " + id + ", its unsaved changes were dropped", null);
+        later(() -> reclaim(id, entry), RECLAIM_MS);
+        return false;
+    }
+
+    void expectJoin(UUID id, long waitMs) {
+        Entry<T> entry = entries.get(id);
+        if (entry == null) {
+            return;
+        }
+        int login = entry.logins.incrementAndGet();
+        later(() -> {
+            if (entries.get(id) == entry && entry.logins.get() == login && Bukkit.getPlayer(id) == null) {
+                unload(id);
+            }
+        }, waitMs);
+    }
+
+    private void later(Runnable task, long delayMs) {
+        try {
+            worker.schedule(task, delayMs, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException closed) {
+            Logger.getLogger(name).log(Level.FINE, "store closed", closed);
         }
     }
 
@@ -142,6 +279,9 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         boolean retained = isLoaded(id);
         return load(id).thenCompose(value -> {
             Entry<T> entry = entries.get(id);
+            if (entry != null && entry.handedOver) {
+                return CompletableFuture.failedFuture(new IllegalStateException(id + " is in use on another server"));
+            }
             if (entry == null || entry.value != value || !apply(entry, value, change)) {
                 return edit(id, change);
             }
@@ -155,7 +295,11 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     public void markDirty(UUID id) {
         Entry<T> entry = entries.get(id);
         if (entry != null) {
-            entry.changes.incrementAndGet();
+            synchronized (entry) {
+                if (!entry.handedOver) {
+                    entry.changes.incrementAndGet();
+                }
+            }
         }
     }
 
@@ -167,7 +311,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
 
     private static <T> boolean apply(Entry<T> entry, T value, Consumer<T> change) {
         synchronized (entry) {
-            if (entry.removed) {
+            if (entry.removed || entry.handedOver) {
                 return false;
             }
             change.accept(value);
@@ -190,6 +334,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             do {
                 settled = !saveIfDirty(id, entry) || release(id, entry);
             } while (!settled);
+            unlock(id);
             done.complete(null);
         }, done);
         return done;
@@ -200,7 +345,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             if (!entry.released || entry.removed) {
                 return true;
             }
-            if (entry.value != null && entry.changes.get() != entry.saved) {
+            if (entry.value != null && !entry.handedOver && entry.changes.get() != entry.saved) {
                 return false;
             }
             entry.removed = true;
@@ -213,6 +358,9 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         Entry<T> entry = entries.get(id);
         if (entry != null) {
             discard(id, entry);
+            if (lock != null) {
+                later(() -> unlock(id), 0L);
+            }
         }
     }
 
@@ -250,7 +398,12 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             return worker.isTerminated();
         }
         try {
-            worker.execute(this::flushNow);
+            worker.execute(() -> {
+                flushNow();
+                if (lock != null) {
+                    entries.keySet().forEach(lock::release);
+                }
+            });
         } catch (RejectedExecutionException ignored) {
         }
         worker.shutdown();
@@ -274,7 +427,7 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         for (Map.Entry<UUID, Entry<T>> e : entries.entrySet()) {
             Entry<T> entry = e.getValue();
             long version = entry.changes.get();
-            if (entry.value != null && version != entry.saved) {
+            if (entry.value != null && !entry.handedOver && version != entry.saved && mayWrite(e.getKey(), entry)) {
                 dirty.put(e.getKey(), entry.value);
                 versions.put(e.getKey(), version);
                 sources.put(e.getKey(), entry);
@@ -293,12 +446,13 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             Entry<T> entry = sources.get(id);
             entry.saved = version;
             release(id, entry);
+            unlock(id);
         });
     }
 
     private boolean saveIfDirty(UUID id, Entry<T> entry) {
         long version = entry.changes.get();
-        if (entry.value == null || version == entry.saved) {
+        if (entry.value == null || version == entry.saved || !mayWrite(id, entry)) {
             return true;
         }
         try {
@@ -335,10 +489,12 @@ public final class PlayerDataStore<T> implements AutoCloseable {
     }
 
     private static final class Entry<T> {
-        final CompletableFuture<T> future = new CompletableFuture<>();
+        volatile CompletableFuture<T> future = new CompletableFuture<>();
         final AtomicLong changes = new AtomicLong();
+        final AtomicInteger logins = new AtomicInteger();
         volatile T value;
         volatile long saved;
+        volatile boolean handedOver;
         boolean released;
         boolean removed;
     }
@@ -351,7 +507,9 @@ public final class PlayerDataStore<T> implements AutoCloseable {
                 return;
             }
             try {
-                load(event.getUniqueId()).get(loginTimeout.toMillis(), TimeUnit.MILLISECONDS);
+                UUID id = event.getUniqueId();
+                load(id).get(loginTimeout.toMillis(), TimeUnit.MILLISECONDS);
+                expectJoin(id, NO_SHOW_MS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, loginFailure);
@@ -372,6 +530,16 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             }
         }
 
+        @EventHandler(priority = EventPriority.LOWEST)
+        public void onJoin(PlayerJoinEvent event) {
+            UUID id = event.getPlayer().getUniqueId();
+            load(id).whenComplete((value, error) -> {
+                if (error != null) {
+                    report("Loading " + id + " failed", error);
+                }
+            });
+        }
+
         @EventHandler(priority = EventPriority.MONITOR)
         public void onQuit(PlayerQuitEvent event) {
             unload(event.getPlayer().getUniqueId());
@@ -386,6 +554,8 @@ public final class PlayerDataStore<T> implements AutoCloseable {
         private Logger logger;
         private Duration flushEvery = Duration.ofMinutes(5);
         private int loadThreads = 2;
+        private DataLock lock;
+        private Duration lockWait = Duration.ofSeconds(8);
         private Duration loginTimeout = Duration.ofSeconds(10);
         private Component loginFailure = Component.text("Your data could not be loaded. Please try again.");
 
@@ -417,6 +587,19 @@ public final class PlayerDataStore<T> implements AutoCloseable {
             }
             this.loadThreads = threads;
             return this;
+        }
+
+        public Builder<T> lock(DataLock lock, Duration wait) {
+            if (wait.isNegative()) {
+                throw new IllegalArgumentException("wait must not be negative");
+            }
+            this.lock = Objects.requireNonNull(lock, "lock");
+            this.lockWait = wait;
+            return this;
+        }
+
+        public Builder<T> lock(DataLock lock) {
+            return lock(lock, lockWait);
         }
 
         public Builder<T> loginTimeout(Duration timeout) {

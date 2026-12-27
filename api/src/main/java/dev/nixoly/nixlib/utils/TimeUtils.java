@@ -87,21 +87,23 @@ public final class TimeUtils {
             throw new IllegalArgumentException("maxUnits must be at least 1");
         }
         long total = Math.max(0L, duration.getSeconds());
-        long[] amounts = {total / DAY, total % DAY / HOUR, total % HOUR / MINUTE, total % MINUTE};
-        String[] labels = {units.day(), units.hour(), units.minute(), units.second()};
-        StringBuilder out = new StringBuilder();
-        int used = 0;
-        for (int i = 0; i < amounts.length && used < maxUnits; i++) {
-            if (amounts[i] == 0L) {
-                continue;
-            }
-            if (used > 0) {
-                out.append(' ');
-            }
-            out.append(amounts[i]).append(labels[i]);
-            used++;
+        StringBuilder out = new StringBuilder(16);
+        int left = append(out, total / DAY, units.day(), maxUnits);
+        left = append(out, total % DAY / HOUR, units.hour(), left);
+        left = append(out, total % HOUR / MINUTE, units.minute(), left);
+        append(out, total % MINUTE, units.second(), left);
+        return out.length() == 0 ? "0" + units.second() : out.toString();
+    }
+
+    private static int append(StringBuilder out, long amount, String label, int left) {
+        if (amount == 0L || left == 0) {
+            return left;
         }
-        return used == 0 ? "0" + units.second() : out.toString();
+        if (out.length() > 0) {
+            out.append(' ');
+        }
+        out.append(amount).append(label);
+        return left - 1;
     }
 
     public static long toTicks(Duration duration) {

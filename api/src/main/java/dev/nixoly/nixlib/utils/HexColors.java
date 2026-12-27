@@ -7,14 +7,12 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class HexColors {
 
-    private static final Pattern PLAIN_HEX = Pattern.compile("^#?([0-9a-fA-F]{6})$");
-    private static final Pattern SHORT_HEX = Pattern.compile("^#?([0-9a-fA-F]{3})$");
-    private static final Pattern BUKKIT_HEX = Pattern.compile("^&#([0-9a-fA-F]{6})$", Pattern.CASE_INSENSITIVE);
     private static final Pattern UNUSUAL_HEX = Pattern.compile("(?i)^&x(&[0-9a-f]){6}$");
     private static final Pattern EMBEDDED_HEX = Pattern.compile("#?([0-9a-fA-F]{6})");
 
@@ -33,9 +31,17 @@ public final class HexColors {
             }
             return null;
         }
-        Matcher bukkit = BUKKIT_HEX.matcher(candidate);
-        if (bukkit.matches()) {
-            return "#" + bukkit.group(1).toUpperCase();
+        int digits = candidate.startsWith("&#") ? 2 : candidate.startsWith("#") ? 1 : 0;
+        int count = candidate.length() - digits;
+        if ((count == 6 || count == 3 && digits < 2) && allHex(candidate, digits)) {
+            String hex = candidate.substring(digits).toUpperCase(Locale.ROOT);
+            if (count == 6) {
+                return "#" + hex;
+            }
+            char r = hex.charAt(0);
+            char g = hex.charAt(1);
+            char b = hex.charAt(2);
+            return new String(new char[]{'#', r, r, g, g, b, b});
         }
         Matcher unusual = UNUSUAL_HEX.matcher(candidate);
         if (unusual.matches()) {
@@ -50,17 +56,8 @@ public final class HexColors {
                 return "#" + hex.toString().toUpperCase();
             }
         }
-        Matcher exact = PLAIN_HEX.matcher(candidate);
-        if (exact.matches()) {
-            return "#" + exact.group(1).toUpperCase();
-        }
-        Matcher shortHex = SHORT_HEX.matcher(candidate);
-        if (shortHex.matches()) {
-            String s = shortHex.group(1);
-            return "#" + ("" + s.charAt(0) + s.charAt(0) + s.charAt(1) + s.charAt(1) + s.charAt(2) + s.charAt(2)).toUpperCase();
-        }
         Matcher embedded = EMBEDDED_HEX.matcher(candidate);
-        if (!candidate.matches("^[#0-9a-fA-F]+$") && embedded.find()) {
+        if (!allHex(candidate.replace("#", ""), 0) && embedded.find()) {
             return "#" + embedded.group(1).toUpperCase();
         }
         return null;
@@ -109,6 +106,15 @@ public final class HexColors {
             return null;
         }
         return hex.substring(hex.length() - 6);
+    }
+
+    private static boolean allHex(@NotNull String text, int from) {
+        for (int i = from; i < text.length(); i++) {
+            if (!isHexDigit(text.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isHexDigit(char ch) {

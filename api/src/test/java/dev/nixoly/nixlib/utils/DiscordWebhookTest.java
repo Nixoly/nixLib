@@ -96,4 +96,11 @@ class DiscordWebhookTest {
                 .contains("\"author\":{\"name\":\"Console\",\"url\":\"https://example.com\",\"icon_url\":\"https://example.com/i.png\"}");
         assertThat(bodies.get(1)).isEqualTo("{\"content\":\"as is\"}");
     }
+
+    @Test
+    void controlCharactersAreEscaped() {
+        String json = DiscordWebhook.message().content("a" + (char) 1 + (char) 31 + "\"b").json(null, null);
+
+        assertThat(json).contains("a\\u0001\\u001f\\\"b");
+    }
 }

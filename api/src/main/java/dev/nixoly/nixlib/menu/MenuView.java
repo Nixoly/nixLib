@@ -10,8 +10,6 @@ import dev.nixoly.nixlib.utils.ColorUtils;
 import org.bukkit.entity.Player;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,18 +24,18 @@ final class MenuView extends PagedGui {
     private ScheduledTask updater;
     private ConfigMenu.MenuItem[] owners;
 
-    MenuView(ConfigMenu menu, Player player, Map<String, String> args) {
-        super(ColorUtils.translate(menu.registry().resolve(player, args, menu.title())), menu.rows());
+    MenuView(ConfigMenu menu, Player player, Map<String, String> values) {
+        super(ColorUtils.translate(menu.registry().resolve(player, values, menu.title())), menu.rows());
         this.menu = menu;
         this.player = player;
-        this.placeholders = text -> menu.registry().resolve(player, args, text);
+        this.placeholders = text -> menu.registry().resolve(player, values, text);
         ConfigMenu.Content content = menu.content();
         contentSlots(content == null ? new int[0] : content.slots());
         clickCooldown(Duration.ofMillis(menu.clickCooldownMillis()));
         onOpen(event -> startUpdates());
         onClose(event -> {
             stopUpdates();
-            menu.registry().actions().runAll(menu.closeActions(), ActionContext.of(player, placeholders));
+            menu.registry().actions().runParsed(menu.closeActions(), ActionContext.of(player, placeholders));
         });
     }
 
@@ -50,23 +48,27 @@ final class MenuView extends PagedGui {
     }
 
     void render() {
-        Map<ConfigMenu.MenuItem, Boolean> visible = new IdentityHashMap<>();
         boolean[] taken = new boolean[size()];
         ConfigMenu.MenuItem[] owned = new ConfigMenu.MenuItem[size()];
-        for (int slot : contentSlotsOrEmpty()) {
-            taken[slot] = true;
+        ConfigMenu.Content content = menu.content();
+        if (content != null) {
+            content.reserve(taken);
         }
         for (ConfigMenu.MenuItem item : menu.items()) {
+            GuiItem rendered = null;
             for (int slot : item.slots()) {
                 if (taken[slot]) {
                     continue;
                 }
-                boolean shown = visible.computeIfAbsent(item, i -> i.view().test(ActionContext.of(player, placeholders)));
-                if (shown) {
-                    taken[slot] = true;
-                    owned[slot] = item;
-                    setItem(slot, guiItem(item.item(), item.click(), item.actions(), placeholders));
+                if (rendered == null) {
+                    if (!item.view().test(ActionContext.of(player, placeholders))) {
+                        break;
+                    }
+                    rendered = guiItem(item.item(), item.click(), item.actions(), placeholders);
                 }
+                taken[slot] = true;
+                owned[slot] = item;
+                setItem(slot, rendered);
             }
         }
         for (int slot = 0; slot < taken.length; slot++) {
@@ -97,36 +99,17 @@ final class MenuView extends PagedGui {
         if (content == null) {
             return;
         }
-        List<Map<String, String>> rows = menu.registry().content(content.provider(), player);
-        List<GuiItem> entries = new ArrayList<>(rows.size());
-        for (Map<String, String> row : rows) {
-            UnaryOperator<String> entryText = text -> placeholders.apply(fill(text, row));
-            entries.add(guiItem(content.item(), Requirements.none(), content.actions(), entryText));
-        }
-        entries(entries);
+        List<Map<String, String>> rows = List.copyOf(menu.registry().content(content.provider(), player));
+        entries(rows.size(), index -> {
+            Map<String, String> row = rows.get(index);
+            return guiItem(content.item(), Requirements.none(), content.actions(),
+                    text -> placeholders.apply(Tokens.fill(text, row)));
+        });
         if (content.previous() != null && content.next() != null) {
             pagination(content.previousSlot(), ConfigItem.build(content.previous(), placeholders),
                     content.nextSlot(), ConfigItem.build(content.next(), placeholders));
         }
         refresh();
-    }
-
-    private int[] contentSlotsOrEmpty() {
-        ConfigMenu.Content content = menu.content();
-        if (content == null) {
-            return new int[0];
-        }
-        int[] slots = content.slots();
-        int extra = (content.previousSlot() >= 0 ? 1 : 0) + (content.nextSlot() >= 0 ? 1 : 0);
-        int[] all = Arrays.copyOf(slots, slots.length + extra);
-        int i = slots.length;
-        if (content.previousSlot() >= 0) {
-            all[i++] = content.previousSlot();
-        }
-        if (content.nextSlot() >= 0) {
-            all[i] = content.nextSlot();
-        }
-        return all;
     }
 
     private GuiItem guiItem(Map<String, Object> section, Requirements click, ClickActions actions, UnaryOperator<String> text) {
@@ -162,16 +145,5 @@ final class MenuView extends PagedGui {
             updater.cancel();
             updater = null;
         }
-    }
-
-    private static String fill(String text, Map<String, String> values) {
-        if (text.indexOf('{') < 0) {
-            return text;
-        }
-        String out = text;
-        for (Map.Entry<String, String> entry : values.entrySet()) {
-            out = out.replace("{" + entry.getKey() + "}", entry.getValue());
-        }
-        return out;
     }
 }

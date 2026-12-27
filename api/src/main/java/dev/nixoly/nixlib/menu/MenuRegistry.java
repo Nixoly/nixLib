@@ -121,17 +121,11 @@ public final class MenuRegistry {
         });
     }
 
-    String resolve(Player player, Map<String, String> args, String text) {
+    String resolve(Player player, Map<String, String> values, String text) {
         if (text == null || text.isEmpty()) {
             return "";
         }
-        String out = text;
-        if (out.indexOf('{') >= 0) {
-            out = out.replace("{player}", player.getName());
-            for (Map.Entry<String, String> arg : args.entrySet()) {
-                out = out.replace("{" + arg.getKey() + "}", arg.getValue());
-            }
-        }
+        String out = Tokens.fill(text, values);
         return out.indexOf('%') >= 0 ? placeholders.apply(player, out) : out;
     }
 

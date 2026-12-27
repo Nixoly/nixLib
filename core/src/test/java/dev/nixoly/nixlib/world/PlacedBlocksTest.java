@@ -100,4 +100,21 @@ class PlacedBlocksTest {
         server.getPluginManager().callEvent(event);
         return block;
     }
+
+    @Test
+    void explosionsAcrossChunksKeepTheMarksTheyMissed() {
+        List<Block> blown = new ArrayList<>();
+        List<Block> safe = new ArrayList<>();
+        for (int x = -20; x < 20; x++) {
+            Block block = place(x, 64, -x, Material.STONE);
+            (x % 3 == 0 ? blown : safe).add(block);
+        }
+        blown.add(world.getBlockAt(500, 64, 500));
+        server.getPluginManager().callEvent(new EntityExplodeEvent(player, player.getLocation(), blown, 1f));
+        placed.close();
+        PlacedBlocks reopened = PlacedBlocks.track(plugin);
+
+        assertThat(blown).noneMatch(reopened::isPlaced);
+        assertThat(safe).allMatch(reopened::isPlaced);
+    }
 }

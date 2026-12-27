@@ -81,6 +81,27 @@ class ConfigWatcherTest {
     }
 
     @Test
+    void editDuringAReloadIsNotLost() throws Exception {
+        Path file = dir.resolve("config.yml");
+        WatchedConfig config = new WatchedConfig();
+        config.load(file);
+        AtomicInteger reloads = new AtomicInteger();
+        watcher.watch(config, () -> {
+            if (reloads.incrementAndGet() == 1) {
+                try {
+                    write(file, "config-version: 1\nvalue: 9\nname: alpha\n");
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        });
+
+        write(file, "config-version: 1\nvalue: 5\nname: alpha\n");
+
+        assertThat(await(() -> config.value == 9)).isTrue();
+    }
+
+    @Test
     void brokenYamlKeepsOldValues() throws Exception {
         Path file = dir.resolve("config.yml");
         WatchedConfig config = new WatchedConfig();

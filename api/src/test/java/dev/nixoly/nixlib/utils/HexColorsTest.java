@@ -45,4 +45,14 @@ class HexColorsTest {
         assertThat(HexColors.color("#FF8800").value()).isEqualTo(0xFF8800);
         assertThat(HexColors.color("00FF00").value()).isEqualTo(0x00FF00);
     }
+
+    @Test
+    void readsShortEmbeddedAndUnusualForms() {
+        assertThat(HexColors.normalize("f80")).isEqualTo("#FF8800");
+        assertThat(HexColors.normalize("&#f80")).isNull();
+        assertThat(HexColors.normalize("&x&f&f&8&8&0&0")).isEqualTo("#FF8800");
+        assertThat(HexColors.normalize("color: #ff8800!")).isEqualTo("#FF8800");
+        assertThat(HexColors.normalize("ff8800ff")).isNull();
+        assertThat(HexColors.normalize("##ff8800")).isNull();
+    }
 }

@@ -6,6 +6,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -55,5 +58,23 @@ class ConfigBasicTest {
         String out = s.dump();
         assertThat(out.lines().filter(l -> !l.startsWith("#") && !l.isBlank()).findFirst())
                 .hasValueSatisfying(line -> assertThat(line).startsWith("config-version: 1"));
+    }
+
+    @Test
+    void lastOfSeveralQuickSavesStaysOnDisk(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("config.yml");
+        Sample config = new Sample();
+        config.load(file);
+
+        for (int round = 0; round < 60; round++) {
+            List<CompletableFuture<Void>> saves = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                config.maxStack = 1000 + round * 4 + i;
+                saves.add(config.saveAsync());
+            }
+            saves.forEach(CompletableFuture::join);
+
+            assertThat(Files.readString(file)).contains("max-stack: " + config.maxStack);
+        }
     }
 }

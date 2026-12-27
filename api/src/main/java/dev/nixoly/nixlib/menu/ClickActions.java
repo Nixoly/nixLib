@@ -14,15 +14,15 @@ import java.util.function.UnaryOperator;
 
 public final class ClickActions {
 
-    private final List<String> all;
-    private final List<String> left;
-    private final List<String> right;
-    private final List<String> shiftLeft;
-    private final List<String> shiftRight;
-    private final List<String> middle;
+    private final List<ActionLine> all;
+    private final List<ActionLine> left;
+    private final List<ActionLine> right;
+    private final List<ActionLine> shiftLeft;
+    private final List<ActionLine> shiftRight;
+    private final List<ActionLine> middle;
 
-    private ClickActions(List<String> all, List<String> left, List<String> right,
-                         List<String> shiftLeft, List<String> shiftRight, List<String> middle) {
+    private ClickActions(List<ActionLine> all, List<ActionLine> left, List<ActionLine> right,
+                         List<ActionLine> shiftLeft, List<ActionLine> shiftRight, List<ActionLine> middle) {
         this.all = all;
         this.left = left;
         this.right = right;
@@ -58,30 +58,30 @@ public final class ClickActions {
     }
 
     public void dispatch(@NotNull ActionRegistry registry, @NotNull ActionContext context) {
-        registry.runAll(all, context);
+        registry.runParsed(all, context);
         ClickType type = context.click() == null ? null : context.click().clickType();
         if (type == null) {
             return;
         }
         switch (type) {
-            case LEFT -> registry.runAll(left, context);
-            case RIGHT -> registry.runAll(right, context);
-            case SHIFT_LEFT -> registry.runAll(shiftLeft, context);
-            case SHIFT_RIGHT -> registry.runAll(shiftRight, context);
-            case MIDDLE -> registry.runAll(middle, context);
+            case LEFT -> registry.runParsed(left, context);
+            case RIGHT -> registry.runParsed(right, context);
+            case SHIFT_LEFT -> registry.runParsed(shiftLeft, context);
+            case SHIFT_RIGHT -> registry.runParsed(shiftRight, context);
+            case MIDDLE -> registry.runParsed(middle, context);
             default -> {
             }
         }
     }
 
-    private static List<String> lines(Map<String, Object> map, String... keys) {
+    private static List<ActionLine> lines(Map<String, Object> map, String... keys) {
         for (String key : keys) {
             if (map.containsKey(key)) {
-                return asList(map.get(key));
+                return ActionLine.parseAll(asList(map.get(key)));
             }
             String lower = key.toLowerCase(Locale.ROOT);
             if (!lower.equals(key) && map.containsKey(lower)) {
-                return asList(map.get(lower));
+                return ActionLine.parseAll(asList(map.get(lower)));
             }
         }
         return List.of();

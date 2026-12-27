@@ -6,7 +6,6 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 public final class ActionRegistry {
@@ -14,12 +13,12 @@ public final class ActionRegistry {
     private final Map<String, MenuAction> actions = new HashMap<>();
 
     public @NotNull ActionRegistry register(@NotNull String token, @NotNull MenuAction action) {
-        actions.put(normalize(token), action);
+        actions.put(ActionLine.normalize(token), action);
         return this;
     }
 
     public boolean has(@NotNull String token) {
-        return actions.containsKey(normalize(token));
+        return actions.containsKey(ActionLine.normalize(token));
     }
 
     public void runAll(@NotNull List<String> lines, @NotNull ActionContext context) {
@@ -32,22 +31,29 @@ public final class ActionRegistry {
     }
 
     public void run(@NotNull String line, @NotNull ActionContext context) {
-        String trimmed = line.trim();
-        if (trimmed.isEmpty() || trimmed.charAt(0) != '[') {
+        run(ActionLine.parse(line), context);
+    }
+
+    void runParsed(List<ActionLine> lines, ActionContext context) {
+        for (ActionLine line : lines) {
+            if (context.halted()) {
+                return;
+            }
+            run(line, context);
+        }
+    }
+
+    private void run(ActionLine line, ActionContext context) {
+        String token = line.token();
+        if (token == null) {
             return;
         }
-        int end = trimmed.indexOf(']');
-        if (end < 1) {
-            return;
-        }
-        String token = normalize(trimmed.substring(1, end));
         MenuAction action = actions.get(token);
         if (action == null) {
             Warnings.once("action:" + token, "Unknown menu action [" + token + "] in configuration.");
             return;
         }
-        String raw = end + 1 < trimmed.length() ? trimmed.substring(end + 1) : "";
-        String argument = context.apply(raw).trim();
+        String argument = context.apply(line.argument()).trim();
         try {
             action.run(context, argument);
         } catch (RuntimeException | LinkageError t) {
@@ -61,10 +67,5 @@ public final class ActionRegistry {
         ActionRegistry registry = new ActionRegistry();
         DefaultActions.install(registry, plugin);
         return registry;
-    }
-
-    private static String normalize(String token) {
-        return token.trim().toLowerCase(Locale.ROOT)
-                .replace("[", "").replace("]", "");
     }
 }

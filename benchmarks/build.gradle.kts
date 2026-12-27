@@ -10,6 +10,7 @@ dependencies {
     implementation(project(":core"))
     implementation("io.papermc.paper:paper-api:1.20.4-R0.1-SNAPSHOT")
     implementation("com.github.seeseemelk:MockBukkit-v1.20:3.78.0")
+    implementation("net.bytebuddy:byte-buddy:1.18.17")
     "jmhImplementation"("org.openjdk.jmh:jmh-core:1.37")
     "jmhAnnotationProcessor"("org.openjdk.jmh:jmh-generator-annprocess:1.37")
 }

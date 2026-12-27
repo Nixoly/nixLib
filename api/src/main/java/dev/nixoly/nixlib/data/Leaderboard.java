@@ -4,6 +4,7 @@ import dev.nixoly.nixlib.NixLib;
 import dev.nixoly.nixlib.concurrent.Futures;
 import dev.nixoly.nixlib.placeholders.PlaceholderRegistry;
 import dev.nixoly.nixlib.scheduler.ScheduledTask;
+import dev.nixoly.nixlib.utils.NumberUtils;
 import dev.nixoly.nixlib.utils.TimeUtils;
 
 import java.time.Duration;
@@ -12,7 +13,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
@@ -148,7 +148,7 @@ public final class Leaderboard {
     private static String plainNumber(double value) {
         return value == Math.rint(value) && Math.abs(value) < 1e15
                 ? String.valueOf((long) value)
-                : String.format(Locale.ROOT, "%.2f", value);
+                : NumberUtils.formatFixed(value, 2);
     }
 
     private static int parseRank(String arg) {

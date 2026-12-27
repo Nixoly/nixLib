@@ -11,10 +11,10 @@ public final class Requirements {
 
     private final List<Check> checks;
     private final int minimum;
-    private final List<String> denyActions;
-    private final List<String> successActions;
+    private final List<ActionLine> denyActions;
+    private final List<ActionLine> successActions;
 
-    private Requirements(List<Check> checks, int minimum, List<String> denyActions, List<String> successActions) {
+    private Requirements(List<Check> checks, int minimum, List<ActionLine> denyActions, List<ActionLine> successActions) {
         this.checks = checks;
         this.minimum = minimum;
         this.denyActions = denyActions;
@@ -52,8 +52,8 @@ public final class Requirements {
         }
         Object min = section.get("minimum-requirements");
         int minimum = min == null ? Integer.MAX_VALUE : Integer.parseInt(String.valueOf(min).trim());
-        return new Requirements(List.copyOf(checks), minimum, strings(section.get("deny-actions")),
-                strings(section.get("success-actions")));
+        return new Requirements(List.copyOf(checks), minimum, ActionLine.parseAll(strings(section.get("deny-actions"))),
+                ActionLine.parseAll(strings(section.get("success-actions"))));
     }
 
     public boolean isEmpty() {
@@ -95,11 +95,11 @@ public final class Requirements {
             if (actions != null) {
                 for (Check check : failing) {
                     if (!check.deny.isEmpty() && !context.halted()) {
-                        actions.runAll(check.deny, context);
+                        actions.runParsed(check.deny, context);
                     }
                 }
                 if (!context.halted()) {
-                    actions.runAll(denyActions, context);
+                    actions.runParsed(denyActions, context);
                 }
             }
             return false;
@@ -108,7 +108,7 @@ public final class Requirements {
             check.requirement.take(context);
         }
         if (actions != null) {
-            actions.runAll(successActions, context);
+            actions.runParsed(successActions, context);
         }
         return true;
     }
@@ -145,10 +145,10 @@ public final class Requirements {
         }
         Object value = spec.get("value");
         Requirement requirement = registry.create(new RequirementSpec(type, value == null ? null : String.valueOf(value), spec));
-        return new Check(negate ? requirement.negate() : requirement, strings(spec.get("deny-actions")));
+        return new Check(negate ? requirement.negate() : requirement, ActionLine.parseAll(strings(spec.get("deny-actions"))));
     }
 
-    private record Check(Requirement requirement, List<String> deny) {
+    private record Check(Requirement requirement, List<ActionLine> deny) {
     }
 
     private static List<String> strings(Object raw) {

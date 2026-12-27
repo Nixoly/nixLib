@@ -73,7 +73,7 @@ public final class Args {
         if (min > max) {
             throw new IllegalArgumentException("min > max");
         }
-        return of((ctx, input) -> {
+        return of(new ArgumentSyntax.Whole(min, max), (ctx, input) -> {
             int value;
             try {
                 value = Integer.parseInt(input);
@@ -95,7 +95,7 @@ public final class Args {
         if (min > max) {
             throw new IllegalArgumentException("min > max");
         }
-        return of((ctx, input) -> {
+        return of(new ArgumentSyntax.Decimal(min, max), (ctx, input) -> {
             double value;
             try {
                 value = Double.parseDouble(input);
@@ -121,11 +121,11 @@ public final class Args {
     }
 
     public static ArgumentType<String> word() {
-        return of((ctx, input) -> input, null);
+        return of(ArgumentSyntax.ANY, (ctx, input) -> input, null);
     }
 
     public static ArgumentType<String> greedyString() {
-        return new Simple<>((ctx, input) -> input, null, true);
+        return new Simple<>((ctx, input) -> input, null, true, ArgumentSyntax.ANY);
     }
 
     public static ArgumentType<String> choice(@NotNull Collection<String> options) {
@@ -133,7 +133,7 @@ public final class Args {
         if (snapshot.isEmpty()) {
             throw new IllegalArgumentException("options must not be empty");
         }
-        return of((ctx, input) -> {
+        return of(ArgumentSyntax.ANY, (ctx, input) -> {
             for (String option : snapshot) {
                 if (option.equalsIgnoreCase(input)) {
                     return option;
@@ -162,7 +162,7 @@ public final class Args {
     }
 
     public static ArgumentType<World> world() {
-        return of((ctx, input) -> {
+        return of(ArgumentSyntax.ANY, (ctx, input) -> {
             World world = Bukkit.getWorld(input);
             if (world == null) {
                 throw problem("Unknown world: " + input);
@@ -204,7 +204,7 @@ public final class Args {
     }
 
     public static ArgumentType<List<Player>> players() {
-        return of((ctx, input) -> {
+        return of(ArgumentSyntax.ANY, (ctx, input) -> {
             List<Player> out = new ArrayList<>();
             switch (input.toLowerCase(Locale.ROOT)) {
                 case "@a", "*" -> {
@@ -256,7 +256,7 @@ public final class Args {
     }
 
     public static ArgumentType<Double> coordinate(@NotNull Axis axis) {
-        return of((ctx, input) -> {
+        return of(ArgumentSyntax.ANY, (ctx, input) -> {
             boolean relative = input.startsWith("~");
             String number = relative ? input.substring(1) : input;
             double offset;
@@ -396,7 +396,12 @@ public final class Args {
     }
 
     private static <T> ArgumentType<T> of(BiFunction<CommandContext, String, T> parser, SuggestionProvider suggestions) {
-        return new Simple<>(parser, suggestions, false);
+        return of(ArgumentSyntax.WORD, parser, suggestions);
+    }
+
+    private static <T> ArgumentType<T> of(ArgumentSyntax syntax, BiFunction<CommandContext, String, T> parser,
+                                          SuggestionProvider suggestions) {
+        return new Simple<>(parser, suggestions, false, syntax);
     }
 
     private static ArgumentException problem(String text) {
@@ -437,7 +442,7 @@ public final class Args {
     }
 
     private record Simple<T>(BiFunction<CommandContext, String, T> parser, SuggestionProvider suggestions,
-                             boolean greedy) implements ArgumentType<T> {
+                             boolean greedy, ArgumentSyntax syntax) implements ArgumentType<T> {
 
         @Override
         public T parse(@NotNull CommandContext context, @NotNull String input) {

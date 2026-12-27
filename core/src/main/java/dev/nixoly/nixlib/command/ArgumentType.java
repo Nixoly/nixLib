@@ -15,4 +15,8 @@ public interface ArgumentType<T> {
     default boolean greedy() {
         return false;
     }
+
+    default @NotNull ArgumentSyntax syntax() {
+        return ArgumentSyntax.ANY;
+    }
 }

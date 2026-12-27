@@ -30,7 +30,7 @@ import java.util.function.UnaryOperator;
 
 public final class ConfigItem {
 
-    private static final ExpiringCache<String, ItemStack> RECENT = ExpiringCache.builder()
+    private static final ExpiringCache<Rendered, ItemStack> RECENT = ExpiringCache.builder()
             .maxSize(512)
             .expireAfterWrite(Duration.ofMinutes(1))
             .build();
@@ -46,12 +46,12 @@ public final class ConfigItem {
         if (section == null) {
             return new ItemStack(Material.STONE);
         }
-        String key = renderedKey(section, text);
+        Rendered key = Rendered.of(section, text);
         ItemStack recent = RECENT.get(key);
         if (recent != null) {
             return recent.clone();
         }
-        ItemStack item = render(section, text);
+        ItemStack item = render(key);
         RECENT.put(key, item.clone());
         return item;
     }
@@ -60,71 +60,26 @@ public final class ConfigItem {
         RECENT.invalidateAll();
     }
 
-    private static String renderedKey(Map<String, Object> section, UnaryOperator<String> text) {
-        StringBuilder key = new StringBuilder(256);
-        appendRendered(key, section, text);
-        Object owner = section.get("skull");
-        if (owner == null) {
-            owner = section.get("head");
-        }
-        if (owner != null) {
-            String name = text.apply(String.valueOf(owner));
-            key.append(name != null && Bukkit.getPlayerExact(name.trim()) != null ? "|on" : "|off");
-        }
-        return key.toString();
-    }
-
-    private static void appendRendered(StringBuilder key, Object value, UnaryOperator<String> text) {
-        if (value instanceof Map<?, ?> map) {
-            key.append('{');
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                appendText(key, String.valueOf(entry.getKey()));
-                appendRendered(key, entry.getValue(), text);
-            }
-            key.append('}');
-        } else if (value instanceof List<?> list) {
-            key.append('[');
-            for (Object item : list) {
-                appendRendered(key, item, text);
-            }
-            key.append(']');
-        } else if (value instanceof String string) {
-            appendText(key, text.apply(string));
-        } else {
-            appendText(key, String.valueOf(value));
-        }
-    }
-
-    private static void appendText(StringBuilder key, String value) {
-        if (value == null) {
-            key.append("-1:");
-            return;
-        }
-        key.append(value.length()).append(':').append(value);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static ItemStack render(Map<String, Object> section, UnaryOperator<String> text) {
+    private static ItemStack render(Rendered rendered) {
+        Map<String, Object> section = rendered.section;
         Material material = resolveMaterial(asString(section.get("material")));
-        ItemStack item = createBase(section, material, text);
+        ItemStack item = createBase(section, material, rendered.owner);
 
         ItemMeta meta = item.getItemMeta();
         if (meta == null) {
             return item;
         }
 
-        String name = asString(section.get("name"));
-        if (name != null) {
-            meta.displayName(translate(text.apply(name)));
+        if (section.get("name") != null) {
+            meta.displayName(translate(rendered.name));
         }
 
-        List<String> lore = asStringList(section.get("lore"));
-        if (lore != null) {
-            List<Component> rendered = new ArrayList<>(lore.size());
-            for (String line : lore) {
-                rendered.add(translate(text.apply(line)));
+        if (rendered.lore != null) {
+            List<Component> lore = new ArrayList<>(rendered.lore.size());
+            for (String line : rendered.lore) {
+                lore.add(translate(line));
             }
-            meta.lore(rendered);
+            meta.lore(lore);
         }
 
         Integer amount = asInt(section.get("amount"));
@@ -189,7 +144,7 @@ public final class ConfigItem {
         return item;
     }
 
-    private static ItemStack createBase(Map<String, Object> section, Material material, UnaryOperator<String> text) {
+    private static ItemStack createBase(Map<String, Object> section, Material material, String owner) {
         String customId = asString(section.get("custom-item"));
         if (customId != null && !customId.isBlank()) {
             CustomItem custom = CustomItems.get(customId.trim());
@@ -202,12 +157,9 @@ public final class ConfigItem {
         if (texture != null && !texture.isBlank()) {
             return SkullBuilder.head().texture(texture.trim()).build();
         }
-        String owner = asString(section.get("skull"));
-        if (owner == null) {
-            owner = asString(section.get("head"));
-        }
-        if (owner != null && !owner.isBlank()) {
-            return SkullBuilder.head().ownerName(text.apply(owner)).build();
+        String rawOwner = asString(firstPresent(section, "skull", "head"));
+        if (rawOwner != null && !rawOwner.isBlank()) {
+            return SkullBuilder.head().ownerName(owner).build();
         }
         String hdb = asString(section.get("hdb"));
         if (hdb != null && !hdb.isBlank()) {
@@ -473,5 +425,20 @@ public final class ConfigItem {
             return out;
         }
         return null;
+    }
+
+    private record Rendered(Map<String, Object> section, String name, List<String> lore, String owner, boolean ownerOnline) {
+
+        static Rendered of(Map<String, Object> section, UnaryOperator<String> text) {
+            Object name = section.get("name");
+            List<String> lore = asStringList(section.get("lore"));
+            if (lore != null) {
+                lore.replaceAll(text);
+            }
+            Object rawOwner = firstPresent(section, "skull", "head");
+            String owner = rawOwner == null ? null : text.apply(String.valueOf(rawOwner));
+            return new Rendered(section, name == null ? null : text.apply(String.valueOf(name)), lore, owner,
+                    owner != null && Bukkit.getPlayerExact(owner.trim()) != null);
+        }
     }
 }

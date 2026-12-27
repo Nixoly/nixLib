@@ -32,6 +32,7 @@ public final class ConfigFile {
     private final SyncOptions options;
     private final List<Consumer<ConfigView>> listeners = new CopyOnWriteArrayList<>();
     private volatile ConfigView view = ConfigView.empty();
+    private volatile long settled;
 
     private ConfigFile(Path file, String template, SyncOptions options) {
         this.file = file;
@@ -73,6 +74,10 @@ public final class ConfigFile {
 
     public Path file() {
         return file;
+    }
+
+    long settledChecksum() {
+        return settled;
     }
 
     public ConfigView view() {
@@ -134,14 +139,19 @@ public final class ConfigFile {
                 copyAside(result.userVersion().toString());
             }
             write(result.mergedYaml());
+        } else if (current != null) {
+            settled = YamlFiles.checksum(current);
         }
         return new ConfigView(result.mergedData());
     }
 
     private void write(String yaml) {
+        long before = settled;
+        settled = YamlFiles.checksum(yaml);
         try {
             YamlFiles.writeAtomically(file, yaml);
         } catch (IOException e) {
+            settled = before;
             throw new ConfigException("could not write " + file, e);
         }
     }

@@ -350,4 +350,28 @@ class GuiTest {
         server.getPluginManager().callEvent(event);
         return event;
     }
+
+    @Test
+    void sourcedEntriesAreBuiltOnlyForVisitedPages() {
+        PagedGui paged = new PagedGui("Lazy", 1);
+        paged.contentSlots(0, 1, 2);
+        List<Integer> built = new ArrayList<>();
+        paged.entries(7, index -> {
+            built.add(index);
+            return GuiItem.of(new ItemStack(Material.PAPER, index + 1));
+        });
+        PlayerMock player = server.addPlayer();
+        paged.open(player, 0);
+        paged.goTo(2);
+        paged.goTo(0);
+
+        assertThat(paged.totalPages()).isEqualTo(3);
+        assertThat(built).containsExactly(0, 1, 2, 6);
+        assertThat(paged.inventory().getItem(2).getAmount()).isEqualTo(3);
+
+        paged.addEntry(new ItemStack(Material.DIAMOND));
+        paged.goTo(2);
+        assertThat(paged.inventory().getItem(1).getType()).isEqualTo(Material.DIAMOND);
+        assertThat(paged.inventory().getItem(2)).isNull();
+    }
 }

@@ -6,9 +6,12 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 public class PagedGui extends Gui {
 
@@ -25,6 +28,7 @@ public class PagedGui extends Gui {
     private GuiItem previousFiller;
     private GuiItem nextFiller;
     private BiConsumer<PagedGui, Integer> pageChange;
+    private IntFunction<GuiItem> entrySource;
 
     public PagedGui(String title, int rows) {
         this(ColorUtils.translate(title), rows);
@@ -79,12 +83,22 @@ public class PagedGui extends Gui {
 
     public PagedGui entries(List<GuiItem> replacement) {
         entries.clear();
+        entrySource = null;
         entries.addAll(replacement);
+        return this;
+    }
+
+    public PagedGui entries(int count, IntFunction<GuiItem> source) {
+        Objects.requireNonNull(source, "source");
+        entries.clear();
+        entries.addAll(Collections.nCopies(count, null));
+        entrySource = source;
         return this;
     }
 
     public PagedGui clearEntries() {
         entries.clear();
+        entrySource = null;
         return this;
     }
 
@@ -145,7 +159,7 @@ public class PagedGui extends Gui {
         int start = page * perPage - entryOffset;
         for (int i = 0; i < perPage; i++) {
             int index = start + i;
-            place(contentSlots[i], index >= 0 && index < entries.size() ? entries.get(index) : null);
+            place(contentSlots[i], index >= 0 && index < entries.size() ? entry(index) : null);
         }
         if (previousSlot >= 0) {
             place(previousSlot, page > 0 ? previousButton : previousFiller);
@@ -153,6 +167,15 @@ public class PagedGui extends Gui {
         if (nextSlot >= 0) {
             place(nextSlot, page < totalPages() - 1 ? nextButton : nextFiller);
         }
+    }
+
+    private GuiItem entry(int index) {
+        GuiItem item = entries.get(index);
+        if (item == null && entrySource != null) {
+            item = entrySource.apply(index);
+            entries.set(index, item);
+        }
+        return item;
     }
 
     private void place(int slot, GuiItem item) {

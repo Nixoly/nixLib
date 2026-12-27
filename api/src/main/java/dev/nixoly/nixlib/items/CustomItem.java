@@ -127,10 +127,10 @@ public final class CustomItem {
             throw new IllegalStateException(id + " has no charges");
         }
         int value = Math.max(0, Math.min(maxCharges, charges));
-        boolean existing = CustomItems.chargesKey().has(stack);
-        CustomItems.chargesKey().set(stack, value);
+        ItemMeta meta = stack.getItemMeta();
+        boolean existing = CustomItems.chargesKey().has(meta);
+        CustomItems.chargesKey().set(meta, value);
         if (chargesLore != null) {
-            ItemMeta meta = stack.getItemMeta();
             List<Component> lore = meta.lore() == null ? new ArrayList<>() : new ArrayList<>(meta.lore());
             Component line = ColorUtils.translate(chargesLore.replace("{charges}", Integer.toString(value))
                     .replace("{max}", Integer.toString(maxCharges)));
@@ -140,8 +140,8 @@ public final class CustomItem {
                 lore.add(line);
             }
             meta.lore(lore);
-            stack.setItemMeta(meta);
         }
+        stack.setItemMeta(meta);
     }
 
     public long cooldownRemainingMillis(Player player) {

@@ -14,8 +14,8 @@ public final class ConfigMenu {
     private final String title;
     private final int rows;
     private final Requirements openRequirement;
-    private final List<String> openActions;
-    private final List<String> closeActions;
+    private final List<ActionLine> openActions;
+    private final List<ActionLine> closeActions;
     private final long updateTicks;
     private final long clickCooldownMillis;
     private final List<MenuItem> items;
@@ -32,8 +32,8 @@ public final class ConfigMenu {
         }
         RequirementRegistry requirements = registry.requirements();
         this.openRequirement = Requirements.parse(first(root, "open-requirement", "open-requirements"), requirements);
-        this.openActions = strings(first(root, "open-actions", "open-commands"));
-        this.closeActions = strings(first(root, "close-actions", "close-commands"));
+        this.openActions = ActionLine.parseAll(strings(first(root, "open-actions", "open-commands")));
+        this.closeActions = ActionLine.parseAll(strings(first(root, "close-actions", "close-commands")));
         this.updateTicks = Math.max(0, integer(root.get("update-interval"), 0));
         this.clickCooldownMillis = Math.max(0, integer(root.get("click-cooldown"), 150));
         List<MenuItem> parsed = new ArrayList<>();
@@ -67,14 +67,18 @@ public final class ConfigMenu {
     }
 
     public boolean open(Player player, Map<String, String> args) {
-        MenuView view = new MenuView(this, player, Map.copyOf(args));
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("player", player.getName());
+        values.putAll(Map.copyOf(args));
+        values.put("player", player.getName());
+        MenuView view = new MenuView(this, player, values);
         ActionContext context = ActionContext.of(player, view.placeholders());
         if (!openRequirement.apply(context, registry.actions())) {
             return false;
         }
         view.render();
         view.open(player, 0);
-        registry.actions().runAll(openActions, ActionContext.of(player, view.placeholders()));
+        registry.actions().runParsed(openActions, ActionContext.of(player, view.placeholders()));
         return true;
     }
 
@@ -82,7 +86,7 @@ public final class ConfigMenu {
         return title;
     }
 
-    List<String> closeActions() {
+    List<ActionLine> closeActions() {
         return closeActions;
     }
 
@@ -186,9 +190,22 @@ public final class ConfigMenu {
             }
             Map<String, Object> previous = section.get("previous-page") instanceof Map<?, ?> p ? itemSection(p) : null;
             Map<String, Object> next = section.get("next-page") instanceof Map<?, ?> n ? itemSection(n) : null;
+            int previousSlot = previous == null ? -1 : integer(previous.get("slot"), -1);
+            int nextSlot = next == null ? -1 : integer(next.get("slot"), -1);
             return new Content(String.valueOf(provider), ConfigMenu.slots(section.get("slots"), size), itemSection(item), ConfigMenu.actions(item),
-                    previous == null ? -1 : integer(previous.get("slot"), -1), previous,
-                    next == null ? -1 : integer(next.get("slot"), -1), next);
+                    previousSlot, previous, nextSlot, next);
+        }
+
+        void reserve(boolean[] taken) {
+            for (int slot : slots) {
+                taken[slot] = true;
+            }
+            if (previousSlot >= 0) {
+                taken[previousSlot] = true;
+            }
+            if (nextSlot >= 0) {
+                taken[nextSlot] = true;
+            }
         }
     }
 

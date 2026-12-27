@@ -86,4 +86,16 @@ public class ItemBenchmark {
     public ItemStack configItemRepeatedRender() {
         return ConfigItem.build(menuItem, text -> text.replace("%player%", "Steve").replace("%balance%", "1,250"));
     }
+
+    @Benchmark
+    public ItemStack itemBuilderChain() {
+        return ItemBuilder.of(Material.DIAMOND_SWORD)
+                .name("&bExcalibur")
+                .lore("&7Forged by the gods", "&7Right click to use")
+                .unbreakable()
+                .hideAllFlags()
+                .customModelData(12)
+                .pdc(levelKey, 7)
+                .build();
+    }
 }
