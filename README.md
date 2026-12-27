@@ -27,7 +27,7 @@ repositories {
     exclusiveContent {
         forRepositories(
             ivy {
-                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.1.0")
+                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.1.1")
                 patternLayout { artifact("[artifact]-[revision].[ext]") }
                 metadataSources { artifact() }
             }
@@ -37,9 +37,9 @@ repositories {
 }
 
 dependencies {
-    implementation("dev.nixoly.nixLib:api:2.1.0")
-    implementation("dev.nixoly.nixLib:core:2.1.0")
-    implementation("dev.nixoly.nixLib:folia:2.1.0")
+    implementation("dev.nixoly.nixLib:api:2.1.1")
+    implementation("dev.nixoly.nixLib:core:2.1.1")
+    implementation("dev.nixoly.nixLib:folia:2.1.1")
 }
 ```
 
@@ -493,7 +493,7 @@ Use the same prefix on every server that shares the data. If the old server does
 the login is refused. A crashed server keeps its players locked until `expiry` runs out, 30 seconds
 by default. Once the data moved on, `modify` on the old server returns `false` and changes nothing.
 If the switch fails and the player stays, the old server loads the data again. Jedis is
-`compileOnly`, so shade it yourself. `DataLock` is the interface to implement for something else
+`compileOnly`, so shade Jedis 8 yourself. `DataLock` is the interface to implement for something else
 than Redis.
 
 ## Sidebar and HUD
@@ -793,7 +793,8 @@ API (rate limited, off by default for offline-mode servers).
 
 `RedisMessenger.builder("myplugin").address("127.0.0.1", 6379).connect()` gives pub/sub across
 servers without a player online. Your own messages are filtered out unless you ask for them, and the
-connection comes back by itself after a drop. Jedis is `compileOnly`, so shade it yourself.
+connection comes back by itself after a drop. Jedis is `compileOnly`, so shade Jedis 8
+yourself. With `ssl(true)` the certificate has to match the host you connect to.
 
 `RedisChannel` is the plain form: one exact channel, your message unchanged, for talking to other
 software or older versions of your plugin.

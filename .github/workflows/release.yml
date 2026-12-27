@@ -9,7 +9,7 @@ on:
       tag:
         description: Semver tag to build and publish
         required: true
-        default: "2.1.0"
+        default: "2.1.1"
 
 permissions:
   contents: write
@@ -41,24 +41,11 @@ jobs:
             core/build/libs/core-*.jar
             folia/build/libs/folia-*.jar
           body: |
-            Holograms, Brigadier commands and player data that is safe to share between servers.
+            Redis messaging and player data locks now run on Jedis 8.
 
-            - Holograms with text, items, clicks and per-player visibility on 1.19.4 and newer
-            - Commands on Paper 1.20.6 and newer are checked and completed by the client while the player types
-            - Player data can be locked through Redis, so switching servers never loads an old copy
-            - Database, file and network work runs on virtual threads on Java 21 and newer
-            - Plugins can run their own cleanup before the library shuts down
-            - Lines with & color codes are parsed about four times faster and use far less memory
-            - Number, duration and text helpers run about 2 to 8 times faster
-            - Config menus open faster, and long paged menus only build the page on screen
-            - Messages with values are built about 14 times faster because each line is parsed once at load
-            - Items with several edits and inventory item checks take about half the time
-            - Explosions no longer rewrite the placed block data once per destroyed block
-            - Throttled log messages no longer pile up in memory when every message has its own key
-            - Saving a config several times in a row always leaves the newest values on disk
-            - Config saves no longer get lost on Windows while another program has the file open
-            - Editing a config while it is reloading is no longer missed
-            - On Folia the library now knows when it is already on the right thread and no longer waits a tick
+            - Plugins that use Redis have to ship Jedis 8, older Jedis versions no longer work
+            - Redis servers older than version 6 keep working
+            - With SSL on, the Redis certificate has to match the host you connect to
 
       - name: Publish to GitHub Packages
         continue-on-error: true
