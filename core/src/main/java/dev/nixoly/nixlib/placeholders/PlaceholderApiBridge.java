@@ -6,9 +6,13 @@ import org.bukkit.OfflinePlayer;
 import org.bukkit.plugin.Plugin;
 
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class PlaceholderApiBridge {
+
+    private static final Map<String, Expansion> REGISTERED = new ConcurrentHashMap<>();
 
     private PlaceholderApiBridge() {}
 
@@ -18,8 +22,18 @@ public final class PlaceholderApiBridge {
 
     public static boolean register(Plugin plugin, String identifier, PlaceholderRegistry registry) {
         if (!isPresent()) return false;
-        new Expansion(plugin, identifier, registry).register();
+        Expansion expansion = new Expansion(plugin, identifier, registry);
+        if (!expansion.register()) return false;
+        REGISTERED.put(expansion.getIdentifier(), expansion);
         return true;
+    }
+
+    /** Call it before your classes go away, otherwise PlaceholderAPI keeps asking the old plugin after a reload. */
+    public static void unregister(String identifier) {
+        Expansion expansion = REGISTERED.remove(identifier.toLowerCase(Locale.ROOT));
+        if (expansion != null) {
+            expansion.unregister();
+        }
     }
 
     private static final class Expansion extends PlaceholderExpansion {
@@ -56,7 +70,7 @@ public final class PlaceholderApiBridge {
 
         @Override
         public String onRequest(OfflinePlayer player, String params) {
-            return registry.apply(player, "%" + params + "%");
+            return registry.resolve(player, params);
         }
     }
 }

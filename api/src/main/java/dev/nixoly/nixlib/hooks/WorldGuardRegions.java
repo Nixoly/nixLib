@@ -11,6 +11,7 @@ import com.sk89q.worldguard.protection.flags.StateFlag;
 import com.sk89q.worldguard.protection.flags.registry.FlagConflictException;
 import com.sk89q.worldguard.protection.flags.registry.FlagRegistry;
 import com.sk89q.worldguard.protection.managers.RegionManager;
+import com.sk89q.worldguard.protection.regions.ProtectedCuboidRegion;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import com.sk89q.worldguard.protection.regions.RegionContainer;
 import com.sk89q.worldguard.protection.regions.RegionQuery;
@@ -25,6 +26,9 @@ import java.util.List;
 
 final class WorldGuardRegions {
 
+    private static final int MIN_Y = -4096;
+    private static final int MAX_Y = 4096;
+
     List<String> ids(Location location) {
         List<String> ids = new ArrayList<>();
         for (ProtectedRegion region : query().getApplicableRegions(BukkitAdapter.adapt(location))) {
@@ -36,6 +40,23 @@ final class WorldGuardRegions {
     boolean contains(Location location, String id) {
         for (ProtectedRegion region : query().getApplicableRegions(BukkitAdapter.adapt(location))) {
             if (region.getId().equalsIgnoreCase(id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    boolean inChunk(World world, int chunkX, int chunkZ) {
+        RegionManager manager = container().get(BukkitAdapter.adapt(world));
+        if (manager == null) {
+            return false;
+        }
+        int x = chunkX << 4;
+        int z = chunkZ << 4;
+        ProtectedRegion column = new ProtectedCuboidRegion("nixlib_chunk", true,
+                BlockVector3.at(x, MIN_Y, z), BlockVector3.at(x + 15, MAX_Y, z + 15));
+        for (ProtectedRegion region : manager.getApplicableRegions(column)) {
+            if (!region.getId().equals(ProtectedRegion.GLOBAL_REGION)) {
                 return true;
             }
         }

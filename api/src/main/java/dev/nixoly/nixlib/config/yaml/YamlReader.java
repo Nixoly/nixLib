@@ -4,6 +4,8 @@ import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.error.Mark;
+import org.yaml.snakeyaml.error.MarkedYAMLException;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
@@ -57,6 +59,12 @@ public final class YamlReader {
 
     public static Map<String, Object> readMergingDuplicates(Reader reader) {
         return readWith(reader, yaml(true));
+    }
+
+    /** Where a yaml error is, such as {@code " at line 4, column 9"}, without quoting the file. Empty when the error has no position. */
+    public static String position(RuntimeException error) {
+        Mark mark = error instanceof MarkedYAMLException marked ? marked.getProblemMark() : null;
+        return mark == null ? "" : " at line " + (mark.getLine() + 1) + ", column " + (mark.getColumn() + 1);
     }
 
     private static Map<String, Object> readWith(Reader reader, Yaml yaml) {

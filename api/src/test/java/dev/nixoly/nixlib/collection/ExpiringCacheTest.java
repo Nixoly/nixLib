@@ -135,4 +135,38 @@ class ExpiringCacheTest {
 
         assertThat(evicted).containsExactly("a1", "c3");
     }
+
+    @Test
+    void computeSeesOnlyLiveValues() {
+        List<String> evicted = new ArrayList<>();
+        ExpiringCache<String, Integer> cache = ExpiringCache.builder().expireAfterWrite(Duration.ofSeconds(10))
+                .build(now::get, (key, value) -> evicted.add(key + value));
+
+        cache.compute("a", old -> old == null ? 1 : old + 1);
+        assertThat(cache.compute("a", old -> old == null ? 1 : old + 1)).isEqualTo(2);
+        now.addAndGet(Duration.ofSeconds(10).toNanos());
+        assertThat(cache.compute("a", old -> old == null ? 1 : old + 1)).isEqualTo(1);
+        assertThat(cache.compute("a", old -> null)).isNull();
+
+        assertThat(cache.get("a")).isNull();
+        assertThat(evicted).containsExactly("a2");
+    }
+
+    @Test
+    void lifetimeCanChangeForStoredEntries() {
+        ExpiringCache<String, Integer> cache = ExpiringCache.builder().expireAfterWrite(Duration.ofSeconds(10)).build(now::get);
+        cache.put("a", 1);
+        cache.put("fixed", 2, Duration.ofSeconds(8));
+        now.addAndGet(Duration.ofSeconds(6).toNanos());
+
+        cache.expireAfterWrite(Duration.ofSeconds(5));
+        assertThat(cache.get("a")).isNull();
+        assertThat(cache.get("fixed")).isEqualTo(2);
+
+        cache.put("b", 3);
+        cache.expireAfterWrite(Duration.ofSeconds(20));
+        now.addAndGet(Duration.ofSeconds(19).toNanos());
+        assertThat(cache.get("b")).isEqualTo(3);
+        assertThat(cache.get("fixed")).isNull();
+    }
 }

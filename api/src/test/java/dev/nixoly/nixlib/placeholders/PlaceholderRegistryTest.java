@@ -74,4 +74,25 @@ class PlaceholderRegistryTest {
         assertThatThrownBy(() -> new PlaceholderRegistry().register("has space", (p, a) -> ""))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void longestPrefixGetsTheRestOfTheToken() {
+        PlaceholderRegistry r = new PlaceholderRegistry()
+                .register("level_total", (p, a) -> "all")
+                .registerPrefix("level_", (p, a) -> "level " + a)
+                .registerPrefix("level_exact_", (p, a) -> "exact " + a);
+
+        assertThat(r.apply(null, "%level_Mining% / %LEVEL_exact_Mining% / %level_total%")).isEqualTo("level Mining / exact Mining / all");
+        assertThat(r.apply(null, "%level_%")).isEqualTo("%level_%");
+        r.unregister("level_exact_");
+        assertThat(r.resolve(null, "level_exact_Mining")).isEqualTo("level exact_Mining");
+    }
+
+    @Test
+    void unknownTokenResolvesToNull() {
+        PlaceholderRegistry r = new PlaceholderRegistry().register("empty", (p, a) -> null);
+
+        assertThat(r.resolve(null, "mystery")).isNull();
+        assertThat(r.resolve(null, "empty")).isEmpty();
+    }
 }

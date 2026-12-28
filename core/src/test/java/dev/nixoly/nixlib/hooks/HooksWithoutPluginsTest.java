@@ -34,6 +34,7 @@ class HooksWithoutPluginsTest {
         assertThat(WorldGuardHook.regions(player.getLocation())).isEmpty();
         assertThat(WorldGuardHook.inRegion(player.getLocation(), "spawn")).isFalse();
         assertThat(WorldGuardHook.flag(player.getLocation(), player, "pvp")).isNull();
+        assertThat(WorldGuardHook.hasRegions(player.getWorld(), 0, 0)).isFalse();
         assertThat(WorldGuardHook.bounds(player.getWorld(), "spawn")).isNull();
         assertThat(WorldGuardHook.canBuild(player, player.getLocation())).isTrue();
         assertThat(WorldGuardHook.canPvp(player, player)).isTrue();

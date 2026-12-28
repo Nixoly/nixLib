@@ -38,6 +38,11 @@ public final class WorldGuardHook {
         return available() && regions().contains(location, id);
     }
 
+    /** Cheap way to skip region checks for players in the wild. The global region does not count. */
+    public static boolean hasRegions(World world, int chunkX, int chunkZ) {
+        return available() && regions().inChunk(world, chunkX, chunkZ);
+    }
+
     public static Cuboid bounds(World world, String id) {
         return available() ? regions().bounds(world, id) : null;
     }

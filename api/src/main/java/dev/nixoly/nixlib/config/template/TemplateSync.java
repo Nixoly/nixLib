@@ -29,14 +29,17 @@ public final class TemplateSync {
             throw new ConfigException("template yaml is null");
         }
 
-        boolean mergeDuplicates = opts.shouldMergeDuplicateKeys();
-        Map<String, Object> template = parse("template", templateYaml, mergeDuplicates);
-        Map<String, Object> user = (userYaml == null || userYaml.isBlank())
-                ? new LinkedHashMap<>()
-                : parse("user config", userYaml, mergeDuplicates);
+        Map<String, Object> template = parse("template", templateYaml, opts);
+        Map<String, Object> user = parse("user config", userYaml, opts);
 
         SemanticVersion templateVersion = readVersion(template, opts.versionKey());
         SemanticVersion userVersion = readVersion(user, opts.versionKey());
+        if (userYaml != null && !userYaml.isBlank()) {
+            String migrated = opts.migrated(userYaml, templateYaml);
+            if (!userYaml.equals(migrated)) {
+                user = parse("migrated user config", migrated, opts);
+            }
+        }
 
         Map<String, Object> merged = mergeMap(template, user, "", opts);
         merged.put(opts.versionKey(), templateVersion.toString());
@@ -51,10 +54,32 @@ public final class TemplateSync {
         return new SyncResult(mergedYaml, merged, changed, templateVersion, userVersion);
     }
 
-    private static Map<String, Object> parse(String source, String yaml, boolean mergeDuplicates) {
+    /** The same yaml with every {@link SyncOptions#secret} value replaced, for copies that may be shared. */
+    public static String hideSecrets(String yaml, SyncOptions options) {
+        Map<String, Object> data = parse("user config", yaml, options);
+        hideSecrets(data, "", options);
+        return YamlWriter.write(data, CommentScanner.extract(yaml));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void hideSecrets(Map<?, ?> section, String prefix, SyncOptions options) {
+        for (Map.Entry<Object, Object> entry : ((Map<Object, Object>) section).entrySet()) {
+            String path = prefix + entry.getKey();
+            if (options.isSecret(path)) {
+                entry.setValue("hidden");
+            } else if (entry.getValue() instanceof Map<?, ?> child) {
+                hideSecrets(child, path + ".", options);
+            }
+        }
+    }
+
+    private static Map<String, Object> parse(String source, String yaml, SyncOptions options) {
         try {
-            return mergeDuplicates ? YamlReader.readMergingDuplicates(yaml) : YamlReader.read(yaml);
+            return options.shouldMergeDuplicateKeys() ? YamlReader.readMergingDuplicates(yaml) : YamlReader.read(yaml);
         } catch (YAMLException | IllegalStateException e) {
+            if (options.hasSecrets()) {
+                throw new ConfigException("invalid yaml in " + source + YamlReader.position(e));
+            }
             throw new ConfigException("invalid yaml in " + source + ": " + e.getMessage(), e);
         }
     }

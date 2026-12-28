@@ -1,0 +1,9 @@
+prefix: "<gray>[Test]</gray> "
+alert: "{prefix}<hover:show_text:'<gray>Level <red>{level}</red> of {player}'><click:run_command:/tp {player}><red>{player}</red> x{level}</click></hover>"
+gradient: "<click:suggest_command:'/msg {player}'><gradient:red:gold>Hi {player}</gradient></click>"
+percent: "%count% of 100% (%missing%)"
+list:
+  - "{prefix}one"
+  - ""
+  - "two"
+text-version: 1.0.0

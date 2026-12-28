@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.BinaryOperator;
 import java.util.function.Consumer;
 
 public final class SyncOptions {
@@ -14,6 +15,8 @@ public final class SyncOptions {
     private boolean versionKeyLast = true;
     private boolean freeformRoot = false;
     private boolean mergeDuplicateKeys = false;
+    private BinaryOperator<String> migration = null;
+    private final List<String> secrets = new ArrayList<>(0);
     private final List<String> freeformPaths = new ArrayList<>(0);
 
     public static SyncOptions create() {
@@ -73,6 +76,37 @@ public final class SyncOptions {
     public SyncOptions mergeDuplicateKeys(boolean merge) {
         this.mergeDuplicateKeys = merge;
         return this;
+    }
+
+    /**
+     * Runs on the user's yaml before it is merged, with the bundled yaml as the second argument.
+     * Return the first one unchanged when there is nothing to do, or {@code null} to start over from the bundled file.
+     */
+    public SyncOptions migrate(BinaryOperator<String> step) {
+        this.migration = step;
+        return this;
+    }
+
+    /**
+     * Values that never leave the file itself: backups hide them and yaml errors only name the line.
+     * {@code "password"} covers that key in every section, {@code "database.password"} only the one.
+     */
+    public SyncOptions secret(String... keys) {
+        secrets.addAll(List.of(keys));
+        return this;
+    }
+
+    public boolean hasSecrets() { return !secrets.isEmpty(); }
+
+    boolean isSecret(String path) {
+        for (String secret : secrets) {
+            if (path.equals(secret) || path.endsWith("." + secret)) return true;
+        }
+        return false;
+    }
+
+    String migrated(String userYaml, String templateYaml) {
+        return migration == null ? userYaml : migration.apply(userYaml, templateYaml);
     }
 
     String versionKey() { return versionKey; }

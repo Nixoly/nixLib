@@ -34,6 +34,7 @@ class MessagesTest {
         plugin = MockBukkit.createMockPlugin("nixlib");
         lang = plugin.getDataFolder().toPath().resolve("lang");
         delete(lang);
+        delete(lang.resolveSibling("texts"));
     }
 
     @AfterEach
@@ -150,5 +151,52 @@ class MessagesTest {
                 Files.deleteIfExists(p);
             }
         }
+    }
+
+    @Test
+    void valuesReachClickAndHoverTags() {
+        Messages messages = Messages.builder(plugin).folder("texts").fileName("lang_{locale}.yml").bundled("en", "pt_BR").build();
+        PlayerMock player = server.addPlayer();
+
+        Component alert = messages.get(player, "alert", "player", "Al:ex<'>", "level", Component.text("5", NamedTextColor.RED));
+        assertThat(plain(alert)).isEqualTo("[Test] Al:ex<'> x5");
+        assertThat(alert.toString()).contains("/tp Al:ex<'>").contains("Level ").doesNotContain("{player}");
+        Component glow = messages.get(player, "gradient", "player", "Alex");
+        assertThat(plain(glow)).isEqualTo("Hi Alex");
+        assertThat(glow.toString()).contains("/msg Alex");
+    }
+
+    @Test
+    void serverWideLanguageAndPercentNames() {
+        String[] language = {"pt-BR"};
+        Messages messages = Messages.builder(plugin).folder("texts").fileName("lang_{locale}.yml").bundled("en", "pt_BR")
+                .language(() -> language[0]).percentPlaceholders().versionKey("text-version").build();
+        PlayerMock player = server.addPlayer();
+        player.setLocale(Locale.US);
+
+        assertThat(plain(messages.get(player, "percent", "count", 3))).isEqualTo("3 de 100% (%missing%)");
+        assertThat(messages.raw(null, "percent")).isEqualTo("%count% de 100% (%missing%)");
+        assertThat(messages.rawLines(player, "list")).containsExactly("<gray>[Test]</gray> one", "", "two");
+        assertThat(messages.has("text-version")).isFalse();
+        language[0] = "en";
+        assertThat(plain(messages.get(player, "percent", "count", 3))).isEqualTo("3 of 100% (%missing%)");
+    }
+
+    @Test
+    void brokenFileDoesNotTakeTheOtherLanguagesDown() throws IOException {
+        Files.createDirectories(lang);
+        Files.writeString(lang.resolve("tr.yml"), "home: [", StandardCharsets.UTF_8);
+        Messages messages = Messages.builder(plugin).build();
+        PlayerMock turkish = server.addPlayer();
+        turkish.setLocale(Locale.forLanguageTag("tr-TR"));
+        assertThat(plain(messages.get(turkish, "home.set", "name", "Ev"))).isEqualTo("[Deneme] Ev evi kaydedildi.");
+
+        Files.writeString(lang.resolve("tr.yml"), "home:\n  set: \"tamam {name}\"\n", StandardCharsets.UTF_8);
+        messages.reload();
+        Files.writeString(lang.resolve("tr.yml"), "home: [", StandardCharsets.UTF_8);
+        messages.reload();
+
+        assertThat(plain(messages.get(turkish, "home.set", "name", "Ev"))).isEqualTo("tamam Ev");
+        assertThat(Files.readString(lang.resolve("tr.yml"), StandardCharsets.UTF_8)).isEqualTo("home: [");
     }
 }

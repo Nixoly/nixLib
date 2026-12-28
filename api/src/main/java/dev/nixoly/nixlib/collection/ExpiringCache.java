@@ -1,6 +1,7 @@
 package dev.nixoly.nixlib.collection;
 
 import java.time.Duration;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -11,10 +12,13 @@ import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.UnaryOperator;
 
 public final class ExpiringCache<K, V> {
 
-    private final long writeTtlNanos;
+    private static final long CACHE_TTL = -1L;
+
+    private long writeTtlNanos;
     private final long accessTtlNanos;
     private final int maxSize;
     private final LongSupplier clock;
@@ -72,7 +76,7 @@ public final class ExpiringCache<K, V> {
     }
 
     public void put(K key, V value) {
-        store(key, value, writeTtlNanos, false);
+        store(key, value, CACHE_TTL, false);
     }
 
     public void put(K key, V value, Duration ttl) {
@@ -80,7 +84,42 @@ public final class ExpiringCache<K, V> {
     }
 
     public V putIfAbsent(K key, V value) {
-        return store(key, value, writeTtlNanos, true);
+        return store(key, value, CACHE_TTL, true);
+    }
+
+    /** Runs under the cache lock. {@code change} gets {@code null} for a missing entry and may return {@code null} to remove it. */
+    public V compute(K key, UnaryOperator<V> change) {
+        V expired = null;
+        Map.Entry<K, V> eldest = null;
+        V next;
+        synchronized (this) {
+            long now = clock.getAsLong();
+            Entry<V> current = map.get(key);
+            if (current != null && expired(current, now)) {
+                map.remove(key);
+                expired = current.value;
+                current = null;
+            }
+            next = change.apply(current == null ? null : current.value);
+            if (next == null) {
+                map.remove(key);
+            } else {
+                map.put(key, new Entry<>(next, now, CACHE_TTL));
+                eldest = dropEldest();
+            }
+        }
+        if (expired != null) {
+            evicted(key, expired);
+        }
+        if (eldest != null) {
+            evicted(eldest.getKey(), eldest.getValue());
+        }
+        return next;
+    }
+
+    /** Changes the lifetime for new and existing entries, counted from when they were written. Entries put with their own ttl keep it. */
+    public synchronized void expireAfterWrite(Duration ttl) {
+        writeTtlNanos = Builder.positive(ttl);
     }
 
     public synchronized V invalidate(K key) {
@@ -136,8 +175,7 @@ public final class ExpiringCache<K, V> {
     private V store(K key, V value, long ttlNanos, boolean onlyIfAbsent) {
         Objects.requireNonNull(value, "value");
         V expired = null;
-        K eldestKey = null;
-        V eldest = null;
+        Map.Entry<K, V> eldest;
         synchronized (this) {
             long now = clock.getAsLong();
             Entry<V> current = map.get(key);
@@ -148,21 +186,25 @@ public final class ExpiringCache<K, V> {
                 return current.value;
             }
             map.put(key, new Entry<>(value, now, ttlNanos));
-            if (maxSize > 0 && map.size() > maxSize) {
-                Iterator<Map.Entry<K, Entry<V>>> entries = map.entrySet().iterator();
-                Map.Entry<K, Entry<V>> oldest = entries.next();
-                eldestKey = oldest.getKey();
-                eldest = oldest.getValue().value;
-                entries.remove();
-            }
+            eldest = dropEldest();
         }
         if (expired != null) {
             evicted(key, expired);
         }
         if (eldest != null) {
-            evicted(eldestKey, eldest);
+            evicted(eldest.getKey(), eldest.getValue());
         }
         return null;
+    }
+
+    private Map.Entry<K, V> dropEldest() {
+        if (maxSize <= 0 || map.size() <= maxSize) {
+            return null;
+        }
+        Iterator<Map.Entry<K, Entry<V>>> entries = map.entrySet().iterator();
+        Map.Entry<K, Entry<V>> oldest = entries.next();
+        entries.remove();
+        return new AbstractMap.SimpleImmutableEntry<>(oldest.getKey(), oldest.getValue().value);
     }
 
     private void evicted(K key, V value) {
@@ -172,7 +214,8 @@ public final class ExpiringCache<K, V> {
     }
 
     private boolean expired(Entry<V> entry, long now) {
-        return (entry.ttlNanos > 0L && now - entry.writtenAt >= entry.ttlNanos)
+        long ttlNanos = entry.ttlNanos == CACHE_TTL ? writeTtlNanos : entry.ttlNanos;
+        return (ttlNanos > 0L && now - entry.writtenAt >= ttlNanos)
                 || (accessTtlNanos > 0L && now - entry.accessedAt >= accessTtlNanos);
     }
 

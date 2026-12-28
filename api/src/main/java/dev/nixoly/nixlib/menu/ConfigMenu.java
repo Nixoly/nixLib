@@ -110,29 +110,6 @@ public final class ConfigMenu {
         return registry;
     }
 
-    static int[] slots(Object raw, int size) {
-        List<Integer> out = new ArrayList<>();
-        List<?> parts = raw instanceof List<?> list ? list : List.of(raw);
-        for (Object part : parts) {
-            for (String piece : String.valueOf(part).split(",")) {
-                String text = piece.trim();
-                if (text.isEmpty()) {
-                    continue;
-                }
-                int dash = text.indexOf('-', 1);
-                int from = Integer.parseInt(dash < 0 ? text : text.substring(0, dash).trim());
-                int to = dash < 0 ? from : Integer.parseInt(text.substring(dash + 1).trim());
-                for (int slot = Math.min(from, to); slot <= Math.max(from, to); slot++) {
-                    if (slot < 0 || slot >= size) {
-                        throw new IllegalArgumentException("slot " + slot + " is outside the menu (size " + size + ")");
-                    }
-                    out.add(slot);
-                }
-            }
-        }
-        return out.stream().mapToInt(Integer::intValue).toArray();
-    }
-
     static Object first(Map<?, ?> section, String... keys) {
         for (String key : keys) {
             Object value = section.get(key);
@@ -170,7 +147,7 @@ public final class ConfigMenu {
             if (slotSpec == null) {
                 throw new IllegalArgumentException("item '" + key + "' has no slot");
             }
-            return new MenuItem(key, ConfigMenu.slots(slotSpec, size), integer(section.get("priority"), 0), itemSection(section),
+            return new MenuItem(key, Slots.parse(slotSpec, size), integer(section.get("priority"), 0), itemSection(section),
                     Requirements.parse(first(section, "view-requirement", "view-requirements"), requirements),
                     Requirements.parse(first(section, "click-requirement", "click-requirements"), requirements),
                     ConfigMenu.actions(section), Boolean.parseBoolean(String.valueOf(section.get("update"))));
@@ -192,7 +169,7 @@ public final class ConfigMenu {
             Map<String, Object> next = section.get("next-page") instanceof Map<?, ?> n ? itemSection(n) : null;
             int previousSlot = previous == null ? -1 : integer(previous.get("slot"), -1);
             int nextSlot = next == null ? -1 : integer(next.get("slot"), -1);
-            return new Content(String.valueOf(provider), ConfigMenu.slots(section.get("slots"), size), itemSection(item), ConfigMenu.actions(item),
+            return new Content(String.valueOf(provider), Slots.parse(section.get("slots"), size), itemSection(item), ConfigMenu.actions(item),
                     previousSlot, previous, nextSlot, next);
         }
 

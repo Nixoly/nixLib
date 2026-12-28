@@ -29,18 +29,18 @@ class ParsedLineTest {
 
     @Test
     void fillsValuesWithoutParsingAgain() {
-        ParsedLine line = ParsedLine.of("<gray>You paid <yellow><arg:'amount'></yellow> to <arg:'player'>.");
+        ParsedLine line = ParsedLine.of("<gray>You paid <yellow><arg:'amount'></yellow> to <arg:'player'>.", List.of());
 
-        assertThat(line).isNotNull();
+        assertThat(line.cached()).isTrue();
         assertThat(line.fill(Map.of("amount", 5, "player", "<red>Alex")))
                 .isEqualTo(parse("<gray>You paid <yellow><arg:'amount'></yellow> to <arg:'player'>.", Map.of("amount", 5, "player", "<red>Alex")));
     }
 
     @Test
     void valuesInsideGradientsAndHoversAreLeftToTheParser() {
-        assertThat(ParsedLine.of("<gradient:red:gold>Hi <arg:'a'></gradient>")).isNull();
-        assertThat(ParsedLine.of("<gradient:red:gold>Hi <gray><arg:'a'></gray> there</gradient>")).isNull();
-        assertThat(ParsedLine.of("<hover:show_text:'<arg:a>'>Hi</hover>")).isNull();
+        assertThat(ParsedLine.of("<gradient:red:gold>Hi <arg:'a'></gradient>", List.of()).cached()).isFalse();
+        assertThat(ParsedLine.of("<gradient:red:gold>Hi <gray><arg:'a'></gray> there</gradient>", List.of()).cached()).isFalse();
+        assertThat(ParsedLine.of("<hover:show_text:'<arg:a>'>Hi</hover>", List.of()).cached()).isFalse();
     }
 
     @Test
@@ -52,8 +52,8 @@ class ParsedLineTest {
             for (int i = random.nextInt(9); i >= 0; i--) {
                 template.append(PIECES[random.nextInt(PIECES.length)]);
             }
-            ParsedLine line = ParsedLine.of(template.toString());
-            if (line == null) {
+            ParsedLine line = ParsedLine.of(template.toString(), List.of());
+            if (!line.cached()) {
                 continue;
             }
             Map<String, Object> values = new HashMap<>();

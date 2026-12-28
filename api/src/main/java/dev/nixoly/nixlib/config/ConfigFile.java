@@ -64,9 +64,8 @@ public final class ConfigFile {
         try {
             config.view = config.read();
         } catch (ConfigException broken) {
-            Path copy = config.copyAside("broken");
-            NixLib.logger().warning(broken.getMessage() + ". The defaults are used until it is fixed; a copy was saved as "
-                    + copy.getFileName() + ".");
+            String copy = options.hasSecrets() ? "" : "; a copy was saved as " + config.copyAside("broken").getFileName();
+            NixLib.logger().warning(broken.getMessage() + ". The defaults are used until it is fixed" + copy + ".");
             config.view = new ConfigView(TemplateSync.synchronize(template, null, options).mergedData());
         }
         return config;
@@ -136,7 +135,7 @@ public final class ConfigFile {
         }
         if (result.changed()) {
             if (current != null && result.isUserBehind()) {
-                copyAside(result.userVersion().toString());
+                backUp(current, result.userVersion().toString());
             }
             write(result.mergedYaml());
         } else if (current != null) {
@@ -156,11 +155,26 @@ public final class ConfigFile {
         }
     }
 
-    private Path copyAside(String tag) {
+    private void backUp(String current, String tag) {
+        if (!options.hasSecrets()) {
+            copyAside(tag);
+            return;
+        }
+        try {
+            YamlFiles.writeAtomically(backup(tag), TemplateSync.hideSecrets(current, options));
+        } catch (IOException e) {
+            throw new ConfigException("could not back up " + file, e);
+        }
+    }
+
+    private Path backup(String tag) {
         String name = file.getFileName().toString();
         int dot = name.lastIndexOf('.');
-        String stem = dot < 0 ? name : name.substring(0, dot);
-        Path target = file.resolveSibling(stem + "." + tag + ".bak");
+        return file.resolveSibling((dot < 0 ? name : name.substring(0, dot)) + "." + tag + ".bak");
+    }
+
+    private Path copyAside(String tag) {
+        Path target = backup(tag);
         try {
             Files.copy(file, target, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {

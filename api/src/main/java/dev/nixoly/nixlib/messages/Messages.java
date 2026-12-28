@@ -3,16 +3,15 @@ package dev.nixoly.nixlib.messages;
 import dev.nixoly.nixlib.NixLib;
 import dev.nixoly.nixlib.config.ConfigException;
 import dev.nixoly.nixlib.config.template.SyncOptions;
+import dev.nixoly.nixlib.config.template.SyncResult;
 import dev.nixoly.nixlib.config.template.TemplateSync;
+import dev.nixoly.nixlib.config.yaml.YamlFiles;
 import dev.nixoly.nixlib.config.yaml.YamlReader;
 import dev.nixoly.nixlib.utils.ColorUtils;
 import dev.nixoly.nixlib.utils.ResourceFiles;
 import dev.nixoly.nixlib.utils.SoundUtils;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.ComponentLike;
 import net.kyori.adventure.text.TextComponent;
-import net.kyori.adventure.text.minimessage.tag.Tag;
-import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.title.Title;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -21,12 +20,13 @@ import org.yaml.snakeyaml.error.YAMLException;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -37,6 +37,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 import java.util.function.BiFunction;
+import java.util.function.BinaryOperator;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -44,7 +46,9 @@ import java.util.stream.Stream;
 public final class Messages {
 
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{([A-Za-z0-9_.-]+)}");
-    private static final String VERSION_KEY = "config-version";
+    private static final Pattern PERCENT_PLACEHOLDER = Pattern.compile("\\{([A-Za-z0-9_.-]+)}|(%[A-Za-z0-9_.-]+%)");
+    private static final Pattern EVENT_TAG = Pattern.compile("(?i)<(?:click|hover|insert(?:ion)?):");
+    private static final String LOCALE = "{locale}";
     private static final String PREFIX_KEY = "prefix";
     private static final int MAX_CLIENT_LOCALES = 256;
 
@@ -53,13 +57,28 @@ public final class Messages {
     private final String defaultLocale;
     private final Set<String> reportedMissing = ConcurrentHashMap.newKeySet();
     private final BiFunction<CommandSender, String, String> placeholders;
-    private volatile Tables tables = new Tables(Map.of());
+    private final Supplier<String> language;
+    private final List<String> bundled;
+    private final String filePrefix;
+    private final String fileSuffix;
+    private final String versionKey;
+    private final BinaryOperator<String> migration;
+    private final Pattern pattern;
+    private volatile Tables tables = new Tables(Map.of(), Map.of());
 
     private Messages(Builder builder) {
         this.plugin = builder.plugin;
         this.folder = builder.folder;
         this.defaultLocale = builder.defaultLocale;
         this.placeholders = builder.placeholders;
+        this.language = builder.language;
+        this.bundled = builder.bundled;
+        int at = builder.fileName.indexOf(LOCALE);
+        this.filePrefix = builder.fileName.substring(0, at);
+        this.fileSuffix = builder.fileName.substring(at + LOCALE.length());
+        this.versionKey = builder.versionKey;
+        this.migration = builder.migration;
+        this.pattern = builder.percent ? PERCENT_PLACEHOLDER : PLACEHOLDER;
     }
 
     public static Builder builder(Plugin plugin) {
@@ -123,6 +142,20 @@ public final class Messages {
         return out;
     }
 
+    /** The text as written in the file, with only the prefix filled in. Lists are joined with line breaks. */
+    public String raw(CommandSender target, String key) {
+        return String.join("\n", rawLines(target, key));
+    }
+
+    public List<String> rawLines(CommandSender target, String key) {
+        Entry entry = find(target, key);
+        if (entry == null) {
+            warnMissing(key);
+            return List.of(key);
+        }
+        return entry.lines.stream().map(Line::raw).toList();
+    }
+
     public boolean has(String key) {
         Map<String, Entry> table = tables.byName.get(defaultLocale);
         return table != null && table.containsKey(key);
@@ -144,39 +177,80 @@ public final class Messages {
         } catch (IOException e) {
             throw new ConfigException("failed to create " + dir, e);
         }
-        for (String name : ResourceFiles.list(plugin, folder)) {
-            if (!name.endsWith(".yml")) {
-                continue;
-            }
-            try (InputStream bundled = plugin.getResource(folder + "/" + name)) {
-                if (bundled != null) {
-                    TemplateSync.synchronizeFile(bundled, dir.resolve(name),
-                            SyncOptions.create().onWarning(w -> plugin.getLogger().warning(folder + "/" + name + ": " + w)));
-                }
-            } catch (IOException e) {
-                throw new ConfigException("failed to read bundled " + folder + "/" + name, e);
-            }
+        Set<String> names = new LinkedHashSet<>(bundled);
+        if (names.isEmpty()) {
+            names.addAll(locales(ResourceFiles.list(plugin, folder)));
         }
-
-        Map<String, Map<String, String>> raw = new HashMap<>();
         try (Stream<Path> files = Files.list(dir)) {
-            for (Path file : (Iterable<Path>) files::iterator) {
-                String name = file.getFileName().toString();
-                if (!name.endsWith(".yml") || !Files.isRegularFile(file)) {
-                    continue;
-                }
-                raw.put(normalize(name.substring(0, name.length() - 4)), read(file));
-            }
+            names.addAll(locales(files.filter(Files::isRegularFile).map(file -> file.getFileName().toString()).toList()));
         } catch (IOException e) {
             throw new ConfigException("failed to list " + dir, e);
         }
 
+        Map<String, Map<String, String>> raw = new HashMap<>();
+        for (String name : names) {
+            Map<String, String> texts = load(dir, name);
+            if (texts != null) {
+                raw.put(normalize(name), texts);
+            }
+        }
         Map<String, Map<String, Entry>> loaded = new HashMap<>();
         for (Map.Entry<String, Map<String, String>> locale : raw.entrySet()) {
             loaded.put(locale.getKey(), compile(locale.getValue(), raw.get(defaultLocale)));
         }
-        tables = new Tables(Map.copyOf(loaded));
+        tables = new Tables(Map.copyOf(loaded), Map.copyOf(raw));
         reportedMissing.clear();
+    }
+
+    private List<String> locales(List<String> fileNames) {
+        return fileNames.stream()
+                .filter(name -> name.length() > filePrefix.length() + fileSuffix.length()
+                        && name.startsWith(filePrefix) && name.endsWith(fileSuffix))
+                .map(name -> name.substring(filePrefix.length(), name.length() - fileSuffix.length()))
+                .toList();
+    }
+
+    private Map<String, String> load(Path dir, String locale) {
+        String name = filePrefix + locale + fileSuffix;
+        String template = bundledText(name);
+        try {
+            return read(dir.resolve(name), template, language == null || normalize(language.get()).equals(normalize(locale)));
+        } catch (ConfigException broken) {
+            Map<String, String> before = tables.raw.get(normalize(locale));
+            plugin.getLogger().warning(broken.getMessage() + ". " + (before != null ? "The previous texts stay in use until it is fixed."
+                    : template != null ? "The default texts are used until it is fixed." : "It is skipped until it is fixed."));
+            return before != null || template == null ? before : flatten(YamlReader.read(template));
+        }
+    }
+
+    private String bundledText(String name) {
+        try (InputStream in = plugin.getResource(folder + "/" + name)) {
+            return in == null ? null : new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new ConfigException("failed to read bundled " + folder + "/" + name, e);
+        }
+    }
+
+    private Map<String, String> read(Path file, String template, boolean inUse) {
+        try {
+            String current = Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : null;
+            if (template == null) {
+                return flatten(YamlReader.read(current));
+            }
+            SyncResult result = TemplateSync.synchronize(template, current, SyncOptions.create()
+                    .versionKey(versionKey)
+                    .migrate(migration)
+                    .onWarning(inUse ? warning -> plugin.getLogger().warning(folder + "/" + file.getFileName() + ": " + warning) : null));
+            if (result.changed()) {
+                YamlFiles.writeAtomically(file, result.mergedYaml());
+            }
+            return flatten(result.mergedData());
+        } catch (IOException e) {
+            throw new ConfigException("could not read or write " + file, e);
+        } catch (ConfigException | YAMLException | IllegalStateException e) {
+            String position = e.getCause() instanceof RuntimeException cause ? YamlReader.position(cause) : "";
+            throw new ConfigException(file + ": " + (position.isEmpty() ? e.getMessage() : "invalid yaml" + position), e);
+        }
     }
 
     private Component render(CommandSender target, Line line, Map<String, Object> values) {
@@ -188,8 +262,8 @@ public final class Messages {
         if (line.template.equals(resolved)) {
             return line.render(values);
         }
-        return line.hasArgs
-                ? ColorUtils.miniMessage(ColorUtils.convertLegacy(resolved), Line.arguments(values))
+        return line.parsed != null
+                ? ParsedLine.uncached(ColorUtils.convertLegacy(resolved), line.marked).fill(values)
                 : ColorUtils.translate(resolved);
     }
 
@@ -213,12 +287,12 @@ public final class Messages {
 
     private Entry find(CommandSender target, String key) {
         Tables current = tables;
-        Locale locale = target instanceof Player player ? player.locale() : Locale.ROOT;
-        List<Map<String, Entry>> chain = current.byClient.get(locale);
+        Object client = language != null ? language.get() : target instanceof Player player ? player.locale() : Locale.ROOT;
+        List<Map<String, Entry>> chain = current.byClient.get(client);
         if (chain == null) {
-            chain = chain(current.byName, locale);
+            chain = chain(current.byName, client);
             if (current.byClient.size() < MAX_CLIENT_LOCALES) {
-                current.byClient.put(locale, chain);
+                current.byClient.put(client, chain);
             }
         }
         for (int i = 0; i < chain.size(); i++) {
@@ -230,9 +304,11 @@ public final class Messages {
         return null;
     }
 
-    private List<Map<String, Entry>> chain(Map<String, Map<String, Entry>> byName, Locale locale) {
+    private List<Map<String, Entry>> chain(Map<String, Map<String, Entry>> byName, Object client) {
         List<Map<String, Entry>> chain = new ArrayList<>(3);
-        for (String name : List.of(normalize(locale.toString()), normalize(locale.getLanguage()), defaultLocale)) {
+        String wanted = normalize(client.toString());
+        int region = wanted.indexOf('_');
+        for (String name : List.of(wanted, region < 0 ? wanted : wanted.substring(0, region), defaultLocale)) {
             Map<String, Entry> table = byName.get(name);
             if (table != null && !chain.contains(table)) {
                 chain.add(table);
@@ -242,36 +318,32 @@ public final class Messages {
     }
 
     private Component missing(String key) {
-        if (reportedMissing.add(key)) {
-            plugin.getLogger().warning("Missing message '" + key + "' in " + folder + "/" + defaultLocale + ".yml");
-        }
+        warnMissing(key);
         return Component.text(key);
     }
 
-    private static Map<String, Entry> compile(Map<String, String> own, Map<String, String> fallback) {
+    private void warnMissing(String key) {
+        if (reportedMissing.add(key)) {
+            plugin.getLogger().warning("Missing message '" + key + "' in " + folder + "/" + filePrefix + defaultLocale + fileSuffix);
+        }
+    }
+
+    private Map<String, Entry> compile(Map<String, String> own, Map<String, String> fallback) {
         String prefix = own.get(PREFIX_KEY);
         if (prefix == null && fallback != null) {
             prefix = fallback.get(PREFIX_KEY);
         }
         Map<String, Entry> out = new HashMap<>(own.size() * 2);
         for (Map.Entry<String, String> e : own.entrySet()) {
-            out.put(e.getKey(), Entry.of(e.getValue(), prefix == null ? "" : prefix));
+            out.put(e.getKey(), Entry.of(e.getValue(), prefix == null ? "" : prefix, pattern));
         }
         return out;
     }
 
-    private static Map<String, String> read(Path file) {
-        Map<String, Object> data;
-        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-            data = YamlReader.read(reader);
-        } catch (IOException e) {
-            throw new ConfigException("failed to read " + file, e);
-        } catch (YAMLException | IllegalStateException e) {
-            throw new ConfigException("invalid yaml in " + file + ": " + e.getMessage(), e);
-        }
+    private Map<String, String> flatten(Map<String, Object> data) {
         Map<String, String> flat = new HashMap<>();
         flatten("", data, flat);
-        flat.remove(VERSION_KEY);
+        flat.remove(versionKey);
         return flat;
     }
 
@@ -317,23 +389,24 @@ public final class Messages {
         return locale.toLowerCase(Locale.ROOT).replace('-', '_');
     }
 
-    private record Tables(Map<String, Map<String, Entry>> byName, Map<Locale, List<Map<String, Entry>>> byClient) {
+    private record Tables(Map<String, Map<String, Entry>> byName, Map<String, Map<String, String>> raw,
+                          Map<Object, List<Map<String, Entry>>> byClient) {
 
-        Tables(Map<String, Map<String, Entry>> byName) {
-            this(byName, new ConcurrentHashMap<>());
+        Tables(Map<String, Map<String, Entry>> byName, Map<String, Map<String, String>> raw) {
+            this(byName, raw, new ConcurrentHashMap<>());
         }
     }
 
     private record Entry(List<Line> lines) {
 
-        static Entry of(String text, String prefix) {
+        static Entry of(String text, String prefix, Pattern pattern) {
             if (text.isEmpty()) {
                 return new Entry(List.of());
             }
             String[] split = text.split("\n", -1);
             List<Line> lines = new ArrayList<>(split.length);
             for (String part : split) {
-                lines.add(Line.of(part, prefix));
+                lines.add(Line.of(part, prefix, pattern));
             }
             return new Entry(List.copyOf(lines));
         }
@@ -365,57 +438,70 @@ public final class Messages {
         }
     }
 
-    private record Line(Kind kind, String template, String miniTemplate, boolean hasArgs, ParsedLine parsed) {
+    private record Line(Kind kind, String raw, String template, List<String> marked, ParsedLine parsed) {
 
-        static Line of(String raw, String prefix) {
-            Kind kind = Kind.of(raw);
-            boolean tagged = kind != Kind.CHAT || raw.regionMatches(true, 0, Kind.CHAT.tag, 0, Kind.CHAT.tag.length());
-            String text = tagged ? raw.substring(kind.tag.length()).stripLeading() : raw;
+        static Line of(String written, String prefix, Pattern pattern) {
+            String line = ParsedLine.withoutMarks(written);
+            Kind kind = Kind.of(line);
+            boolean tagged = kind != Kind.CHAT || line.regionMatches(true, 0, Kind.CHAT.tag, 0, Kind.CHAT.tag.length());
+            String text = tagged ? line.substring(kind.tag.length()).stripLeading() : line;
+            String raw = line.replace("{" + PREFIX_KEY + "}", prefix);
             if (kind == Kind.SOUND) {
-                return new Line(kind, text, null, false, null);
+                return new Line(kind, raw, text, List.of(), null);
             }
-            Matcher m = PLACEHOLDER.matcher(text);
+            text = text.replace("{" + PREFIX_KEY + "}", prefix);
+            BitSet events = events(text);
+            List<String> marked = new ArrayList<>(0);
+            Matcher m = pattern.matcher(text);
             StringBuilder out = new StringBuilder(text.length() + 16);
             boolean args = false;
             while (m.find()) {
-                String name = m.group(1);
-                String replacement;
-                if (PREFIX_KEY.equals(name)) {
-                    replacement = prefix;
-                } else {
-                    replacement = "<arg:'" + name + "'>";
-                    args = true;
-                }
+                String name = m.group(1) != null ? m.group(1) : m.group(2);
+                String replacement = events.get(m.start()) ? ParsedLine.mark(name, marked) : "<arg:'" + name + "'>";
                 m.appendReplacement(out, Matcher.quoteReplacement(replacement));
+                args = true;
             }
             m.appendTail(out);
             String template = out.toString();
-            if (!args) {
-                return new Line(kind, template, null, false, null);
-            }
-            String miniTemplate = ColorUtils.convertLegacy(template);
-            return new Line(kind, template, miniTemplate, true, ParsedLine.of(miniTemplate));
+            return new Line(kind, raw, template, List.copyOf(marked),
+                    args ? ParsedLine.of(ColorUtils.convertLegacy(template), marked) : null);
         }
 
         Component render(Map<String, Object> values) {
-            if (!hasArgs) {
-                return ColorUtils.translate(template);
-            }
-            return parsed != null ? parsed.fill(values) : ColorUtils.miniMessage(miniTemplate, arguments(values));
+            return parsed == null ? ColorUtils.translate(template) : parsed.fill(values);
         }
 
-        static TagResolver arguments(Map<String, Object> values) {
-            return TagResolver.resolver("arg", (queue, context) -> {
-                String name = queue.popOr("arg needs a name").value();
-                Object value = values.get(name);
-                if (value == null) {
-                    return Tag.selfClosingInserting(Component.text("{" + name + "}"));
+        /** The characters inside click, hover and insertion tags, where MiniMessage reads plain text instead of tags. */
+        private static BitSet events(String text) {
+            BitSet inside = new BitSet();
+            Matcher tag = EVENT_TAG.matcher(text);
+            int from = 0;
+            while (tag.find(from)) {
+                int end = tagEnd(text, tag.end());
+                inside.set(tag.start(), end);
+                from = end;
+            }
+            return inside;
+        }
+
+        private static int tagEnd(String text, int from) {
+            for (int i = from; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c == '\\') {
+                    i++;
+                } else if (c == '>') {
+                    return i;
+                } else if (c == '\'' || c == '"') {
+                    int close = i + 1;
+                    while (close < text.length() && text.charAt(close) != c) {
+                        close += text.charAt(close) == '\\' ? 2 : 1;
+                    }
+                    if (close < text.length()) {
+                        i = close;
+                    }
                 }
-                if (value instanceof ComponentLike component) {
-                    return Tag.selfClosingInserting(component);
-                }
-                return Tag.selfClosingInserting(Component.text(String.valueOf(value)));
-            });
+            }
+            return text.length();
         }
     }
 
@@ -425,6 +511,12 @@ public final class Messages {
         private String folder = "lang";
         private String defaultLocale = "en";
         private BiFunction<CommandSender, String, String> placeholders;
+        private Supplier<String> language;
+        private List<String> bundled = List.of();
+        private String fileName = LOCALE + ".yml";
+        private String versionKey = "config-version";
+        private BinaryOperator<String> migration;
+        private boolean percent;
 
         private Builder(Plugin plugin) {
             this.plugin = plugin;
@@ -451,7 +543,48 @@ public final class Messages {
             return this;
         }
 
+        /** One language for everybody, asked again for every message, instead of each player's client language. The other files only log errors. */
+        public Builder language(Supplier<String> language) {
+            this.language = language;
+            return this;
+        }
+
+        /** Names the bundled locales when the plugin jar cannot be listed, for example because the code is loaded from memory. */
+        public Builder bundled(String... locales) {
+            this.bundled = List.of(locales);
+            return this;
+        }
+
+        /** Another file name such as {@code "lang_{locale}.yml"}. */
+        public Builder fileName(String pattern) {
+            if (!pattern.contains(LOCALE)) {
+                throw new IllegalArgumentException("the file name needs " + LOCALE + ": " + pattern);
+            }
+            this.fileName = pattern;
+            return this;
+        }
+
+        public Builder versionKey(String key) {
+            this.versionKey = Objects.requireNonNull(key, "key");
+            return this;
+        }
+
+        /** See {@link SyncOptions#migrate}. */
+        public Builder migrate(BinaryOperator<String> step) {
+            this.migration = step;
+            return this;
+        }
+
+        /** Also fills values written as {@code %name%}. Cannot be combined with {@link #placeholders}, which owns those. */
+        public Builder percentPlaceholders() {
+            this.percent = true;
+            return this;
+        }
+
         public Messages build() {
+            if (percent && placeholders != null) {
+                throw new IllegalStateException("percentPlaceholders and placeholders both read %name%, pick one");
+            }
             Messages messages = new Messages(this);
             messages.reload();
             return messages;
