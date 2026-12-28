@@ -3,6 +3,8 @@ package dev.nixoly.nixlib.proxy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import redis.clients.jedis.HostAndPort;
+import redis.clients.jedis.exceptions.JedisException;
 
 import java.io.BufferedInputStream;
 import java.io.IOException;
@@ -22,6 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class RedisMessengerTest {
 
@@ -312,10 +315,51 @@ class RedisMessengerTest {
             for (int i = 0; i < 20; i++) {
                 sender.publish("m" + i);
             }
+            assertThat(got.poll(5, TimeUnit.SECONDS)).isEqualTo("m0");
             Thread.sleep(300);
 
-            assertThat(got).containsExactly("m0", "m1", "m2");
+            assertThat(got).containsExactly("m1", "m2");
             assertThat(receiver.connected()).isTrue();
+        }
+    }
+
+    @Test
+    void connectingDoesNotWaitForASilentServer() throws Exception {
+        try (ServerSocket silent = new ServerSocket(0)) {
+            int port = silent.getLocalPort();
+            long before = System.nanoTime();
+            RedisChannel channel = RedisChannel.builder("test").address("127.0.0.1", port).onMessage(message -> {
+            }).connect();
+            RedisMessenger messenger = RedisMessenger.builder("test").address("127.0.0.1", port).connect();
+            RedisLock lock = RedisLock.builder("test").address("127.0.0.1", port).connect();
+            Duration connecting = Duration.ofNanos(System.nanoTime() - before);
+            channel.publish("nobody answers");
+            Thread.sleep(200);
+            long closing = System.nanoTime();
+            channel.close();
+            messenger.close();
+            lock.close();
+
+            assertThat(connecting).isLessThan(Duration.ofSeconds(2));
+            assertThat(Duration.ofNanos(System.nanoTime() - closing)).isLessThan(Duration.ofSeconds(10));
+        }
+    }
+
+    @Test
+    void closingWhileTheConnectionOpensKeepsItClosed() throws Exception {
+        try (ServerSocket slow = new ServerSocket(0)) {
+            RedisOptions options = new RedisOptions();
+            options.address = new HostAndPort("127.0.0.1", slow.getLocalPort());
+            LazyRedis lazy = options.lazy(options.client("test"));
+            Thread opener = new Thread(lazy::get);
+            opener.start();
+            Socket accepted = slow.accept();
+            lazy.close();
+            accepted.close();
+            opener.join(TimeUnit.SECONDS.toMillis(5));
+
+            assertThat(opener.isAlive()).isFalse();
+            assertThatThrownBy(() -> lazy.get().publish("test", "late")).isInstanceOf(JedisException.class);
         }
     }
 

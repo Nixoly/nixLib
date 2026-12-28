@@ -5,7 +5,6 @@ import dev.nixoly.nixlib.data.DataLock;
 import dev.nixoly.nixlib.utils.LogThrottle;
 import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisClientConfig;
-import redis.clients.jedis.RedisClient;
 import redis.clients.jedis.exceptions.JedisException;
 
 import java.time.Duration;
@@ -32,7 +31,7 @@ public final class RedisLock implements DataLock, AutoCloseable {
     private final String token = UUID.randomUUID().toString();
     private final long ttlMillis;
     private final long trustNanos;
-    private final RedisClient pool;
+    private final LazyRedis pool;
     private final RedisSubscriber requests;
     private final ScheduledExecutorService renewer;
     private final LogThrottle log = new LogThrottle(NixLib.logger(), Duration.ofMinutes(1));
@@ -46,7 +45,7 @@ public final class RedisLock implements DataLock, AutoCloseable {
         this.trustNanos = TimeUnit.MILLISECONDS.toNanos(ttlMillis) / 5 * 4;
         RedisOptions options = builder.options;
         JedisClientConfig client = options.client(builder.prefix + "-lock");
-        this.pool = options.open(client);
+        this.pool = options.lazy(client);
         this.requests = new RedisSubscriber(builder.prefix + "-redis-lock", options, client, prefix + "wanted", false,
                 (channel, id) -> wanted(id),
                 reason -> log.warn("lost", "Redis lock lost its connection to " + options.address + ", reconnecting: " + reason));
@@ -70,7 +69,7 @@ public final class RedisLock implements DataLock, AutoCloseable {
         }
         return held.compute(id, (key, before) -> {
             long askedAt = System.nanoTime();
-            Object acquired = pool.eval(ACQUIRE, List.of(prefix + id), List.of(token, Long.toString(ttlMillis)));
+            Object acquired = pool.get().eval(ACQUIRE, List.of(prefix + id), List.of(token, Long.toString(ttlMillis)));
             return Long.valueOf(1L).equals(acquired) ? askedAt : null;
         }) != null;
     }
@@ -85,7 +84,7 @@ public final class RedisLock implements DataLock, AutoCloseable {
     public void release(UUID id) {
         held.computeIfPresent(id, (key, renewedAt) -> {
             try {
-                pool.eval(RELEASE, List.of(prefix + id), List.of(token));
+                pool.get().eval(RELEASE, List.of(prefix + id), List.of(token));
             } catch (JedisException e) {
                 log.warn("release", "Could not release a Redis lock, it expires in " + ttlMillis + " ms: " + e.getMessage());
             }
@@ -95,7 +94,7 @@ public final class RedisLock implements DataLock, AutoCloseable {
 
     @Override
     public void request(UUID id) {
-        pool.publish(prefix + "wanted", id.toString());
+        pool.get().publish(prefix + "wanted", id.toString());
     }
 
     @Override
@@ -133,7 +132,7 @@ public final class RedisLock implements DataLock, AutoCloseable {
             Long before = entry.getValue();
             long askedAt = System.nanoTime();
             try {
-                Object renewed = pool.eval(RENEW, List.of(prefix + id), List.of(token, Long.toString(ttlMillis)));
+                Object renewed = pool.get().eval(RENEW, List.of(prefix + id), List.of(token, Long.toString(ttlMillis)));
                 if (Long.valueOf(1L).equals(renewed)) {
                     held.replace(id, before, askedAt);
                 } else if (held.remove(id, before)) {
