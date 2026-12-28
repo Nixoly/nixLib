@@ -27,7 +27,7 @@ repositories {
     exclusiveContent {
         forRepositories(
             ivy {
-                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.1.1")
+                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.2.0")
                 patternLayout { artifact("[artifact]-[revision].[ext]") }
                 metadataSources { artifact() }
             }
@@ -37,9 +37,9 @@ repositories {
 }
 
 dependencies {
-    implementation("dev.nixoly.nixLib:api:2.1.1")
-    implementation("dev.nixoly.nixLib:core:2.1.1")
-    implementation("dev.nixoly.nixLib:folia:2.1.1")
+    implementation("dev.nixoly.nixLib:api:2.2.0")
+    implementation("dev.nixoly.nixLib:core:2.2.0")
+    implementation("dev.nixoly.nixLib:folia:2.2.0")
 }
 ```
 
@@ -164,6 +164,9 @@ keys are added on load, and you read values by path. After a version change the 
 `config.<version>.bak`. A file that is not valid YAML is copied to `config.broken.bak` and the
 defaults are used until it is fixed.
 
+`SyncOptions` handles the awkward files: `migrate((user, bundled) -> ...)` rewrites an old file before
+it is merged, and `secret("password")` hides that key in backups and keeps its value out of error messages.
+
 ```java
 ConfigFile config = ConfigFile.load(this, "config.yml")
         .onReload(view -> applySettings(view));
@@ -205,7 +208,12 @@ List<Component> help = messages.lines(player, "home.help");
 Placeholder values are inserted as plain text, so a home called `<red>x` or
 `&kx` shows up literally. Pass a `Component` when you want formatting. An empty
 message sends nothing, which lets server owners turn single lines off; a missing
-key prints the key itself and logs one warning.
+key prints the key itself and logs one warning. Placeholders also work inside
+`<click>`, `<hover>` and `<insert>` tags. A broken file only affects its own language.
+
+`language(() -> config.language)` uses one language for the whole server, `fileName("lang_{locale}.yml")`
+and `versionKey(...)` fit existing files, and `percentPlaceholders()` also reads `%name%`.
+`raw(player, key)` returns the text as written, for menu titles and the like.
 
 ## Scheduler
 
@@ -602,6 +610,7 @@ if (WorldGuardHook.inRegion(player.getLocation(), "spawn")) { ... }
 Boolean homes = WorldGuardHook.flag(player.getLocation(), player, "allow-homes");
 ```
 
+`hasRegions(world, chunkX, chunkZ)` is a cheap way to skip players in the wild,
 `canPvp(attacker, victim)` follows WorldGuard's own rules, `bounds(world, id)` returns a `Cuboid` and
 `flag` is `null` when the flag is unknown or not set. `BedrockPlayers.isBedrock(player)` recognises
 Bedrock players through Floodgate or Geyser.
@@ -794,7 +803,8 @@ API (rate limited, off by default for offline-mode servers).
 `RedisMessenger.builder("myplugin").address("127.0.0.1", 6379).connect()` gives pub/sub across
 servers without a player online. Your own messages are filtered out unless you ask for them, and the
 connection comes back by itself after a drop. Jedis is `compileOnly`, so shade Jedis 8
-yourself. With `ssl(true)` the certificate has to match the host you connect to.
+yourself. With `ssl(true)` the certificate has to match the host you connect to. `connect()` returns at
+once and never waits for Redis.
 
 `RedisChannel` is the plain form: one exact channel, your message unchanged, for talking to other
 software or older versions of your plugin.
@@ -855,7 +865,8 @@ ore and crop farms honest across restarts.
 - `FileLog.builder(folder, "trades")` - daily files, gzipped and pruned after `keepDays`.
 - `DebugLog.create(logger).categories(config.debug)` - `debug("menus", () -> expensive())` costs
   nothing while the category is off; admins can `watch` a category in chat.
-- `ExpiringCache.builder().expireAfterAccess(Duration.ofMinutes(5)).maxSize(1000).build()`.
+- `ExpiringCache.builder().expireAfterAccess(Duration.ofMinutes(5)).maxSize(1000).build()`. `compute`
+  updates a value atomically, `expireAfterWrite` changes the lifetime after a config reload.
 
 ## Command extras
 
@@ -892,6 +903,8 @@ turning sidebar titles into packets.
   convenient for game logic.
 - `PlaceholderRegistry` + `PlaceholderApiBridge` - register placeholders once,
   expose them through PlaceholderAPI only if the plugin is installed.
+  `registerPrefix("level_", ...)` answers a whole family such as `%level_mining%`.
+- `SoundUtils` / `ParticleUtils` - read names from configs. Old and new spellings work on every version.
 - `LocationSerializer` / `ItemStackSerializer` (Base64) / `BlockDataSerializer`
   for stashing things in SQL columns or PDC values.
 - `ItemArrayCodec` - compact binary form for whole inventories. Only filled

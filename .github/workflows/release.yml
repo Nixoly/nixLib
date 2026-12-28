@@ -9,7 +9,7 @@ on:
       tag:
         description: Semver tag to build and publish
         required: true
-        default: "2.1.1"
+        default: "2.2.0"
 
 permissions:
   contents: write
@@ -41,11 +41,16 @@ jobs:
             core/build/libs/core-*.jar
             folia/build/libs/folia-*.jar
           body: |
-            Redis messaging and player data locks now run on Jedis 8.
+            Redis no longer freezes the server while connecting, and configs, messages, menus and hooks gain features.
 
-            - Plugins that use Redis have to ship Jedis 8, older Jedis versions no longer work
-            - Redis servers older than version 6 keep working
-            - With SSL on, the Redis certificate has to match the host you connect to
+            - Redis connects in the background, an unreachable server no longer blocks the main thread
+            - Configs can be migrated on load and keep passwords and keys out of backups and errors
+            - Messages support one language for the whole server, `%name%` placeholders and custom file names
+            - One broken language file no longer affects the others
+            - PlaceholderAPI expansions can answer whole placeholder families and be unregistered
+            - Unknown PlaceholderAPI placeholders are left as written
+            - WorldGuard hook can tell quickly whether a chunk has regions
+            - Sound and particle names from old and new versions work everywhere
 
       - name: Publish to GitHub Packages
         continue-on-error: true
