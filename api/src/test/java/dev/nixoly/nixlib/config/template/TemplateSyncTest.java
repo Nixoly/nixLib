@@ -373,6 +373,64 @@ class TemplateSyncTest {
         assertThat(detection.get("custom-field")).isEqualTo("kept");
     }
 
+    private static final String CURRENT_FILE = """
+            # renewed in May
+            license-key: "MY-KEY"
+            commands:
+              - "ban %player%" # stricter than the default
+            detection: {max-warnings: 12, reset-time: 10, delayed-punishment: {enabled: true, delay-ticks: 20}}
+            config-version: 1.0.1
+            """;
+
+    @Test
+    void completeFileKeepsItsOwnCommentsAndOrder(@TempDir Path dir) throws Exception {
+        Path target = dir.resolve("config.yml");
+        Files.writeString(target, CURRENT_FILE, StandardCharsets.UTF_8);
+
+        SyncResult result = TemplateSync.synchronizeFile(
+                new ByteArrayInputStream(TEMPLATE_V101.getBytes(StandardCharsets.UTF_8)),
+                target,
+                SyncOptions.create());
+
+        assertThat(result.changed()).isFalse();
+        assertThat(result.mergedData()).containsEntry("license-key", "MY-KEY");
+        assertThat(Files.readString(target, StandardCharsets.UTF_8)).isEqualTo(CURRENT_FILE);
+    }
+
+    @Test
+    void filesThatNeedARepairAreStillRewritten() {
+        List<String> files = List.of(
+                CURRENT_FILE.replace("reset-time: 10, ", ""),
+                CURRENT_FILE.replace("reset-time: 10", "reset-time: [10]"),
+                CURRENT_FILE + "old-key: 1\n",
+                CURRENT_FILE.replace("1.0.1", "1.0.0"),
+                CURRENT_FILE.replace("1.0.1", "1.0.2"),
+                CURRENT_FILE.replace("config-version: 1.0.1", ""),
+                "");
+
+        for (String file : files) {
+            SyncResult result = TemplateSync.synchronize(TEMPLATE_V101, file, SyncOptions.create());
+
+            assertThat(result.changed()).as(file).isTrue();
+            assertThat(TemplateSync.synchronize(TEMPLATE_V101, result.mergedYaml(), SyncOptions.create()).changed())
+                    .as(file).isFalse();
+        }
+    }
+
+    @Test
+    void onlyMigrationsThatMoveValuesRewriteTheFile() {
+        String renamed = CURRENT_FILE.replace("max-warnings", "strikes");
+
+        SyncResult moved = TemplateSync.synchronize(TEMPLATE_V101, renamed, SyncOptions.create()
+                .migrate((user, bundled) -> user.replace("strikes", "max-warnings")));
+        SyncResult cosmetic = TemplateSync.synchronize(TEMPLATE_V101, CURRENT_FILE, SyncOptions.create()
+                .migrate((user, bundled) -> user + "# checked\n"));
+
+        assertThat(moved.changed()).isTrue();
+        assertThat(moved.mergedYaml()).contains("max-warnings: 12");
+        assertThat(cosmetic.changed()).isFalse();
+    }
+
     private static final String PROFILES_TEMPLATE = """
             remove-violations-after: 600
             profiles:
@@ -494,6 +552,7 @@ class TemplateSyncTest {
         assertThat(oneOne).isInstanceOf(List.class);
         assertThat((List<Object>) oneOne).containsExactly("[ALERT]", "[WEBHOOK]");
         assertThat(commands).containsEntry("5:5", "kick %player%");
+        assertThat(result.changed()).isTrue();
     }
 
     @Test

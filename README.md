@@ -160,7 +160,8 @@ watcher.close();   // onDisable
 ```
 
 `ConfigFile` is the version without a config class: the file in your jar is the template, missing
-keys are added on load, and you read values by path. After a version change the old file is kept as
+keys are added on load, and you read values by path. A file that already has every key is left alone,
+so comments an owner added stay. After a version change the old file is kept as
 `config.<version>.bak`. A file that is not valid YAML is copied to `config.broken.bak` and the
 defaults are used until it is fixed.
 

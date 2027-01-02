@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,7 +31,8 @@ public final class TemplateSync {
         }
 
         Map<String, Object> template = parse("template", templateYaml, opts);
-        Map<String, Object> user = parse("user config", userYaml, opts);
+        Map<String, Object> current = parse("user config", userYaml, opts);
+        Map<String, Object> user = current;
 
         SemanticVersion templateVersion = readVersion(template, opts.versionKey());
         SemanticVersion userVersion = readVersion(user, opts.versionKey());
@@ -50,8 +52,28 @@ public final class TemplateSync {
         Map<String, List<String>> comments = CommentScanner.extract(templateYaml);
         String mergedYaml = YamlWriter.write(merged, comments);
 
-        boolean changed = userYaml == null || !YamlFiles.sameContent(mergedYaml, userYaml);
+        boolean changed = userYaml == null
+                || !userVersion.equals(templateVersion)
+                || !sameValues(merged, current, opts.versionKey())
+                || opts.shouldMergeDuplicateKeys() && hasDuplicateKeys(userYaml);
         return new SyncResult(mergedYaml, merged, changed, templateVersion, userVersion);
+    }
+
+    private static boolean sameValues(Map<String, Object> merged, Map<String, Object> current, String versionKey) {
+        Map<String, Object> left = new HashMap<>(merged);
+        Map<String, Object> right = new HashMap<>(current);
+        left.remove(versionKey);
+        right.remove(versionKey);
+        return left.equals(right);
+    }
+
+    private static boolean hasDuplicateKeys(String yaml) {
+        try {
+            YamlReader.read(yaml);
+            return false;
+        } catch (YAMLException e) {
+            return true;
+        }
     }
 
     /** The same yaml with every {@link SyncOptions#secret} value replaced, for copies that may be shared. */

@@ -67,9 +67,10 @@ public abstract class Config {
     }
 
     public final void load(Path file) {
-        Snapshot pending = apply(file, read(file));
-        if (pending != null) {
-            write(pending);
+        Loaded loaded = read(file);
+        Snapshot applied = apply(file, loaded);
+        if (differs(loaded.text(), applied.text())) {
+            write(applied);
         }
     }
 
@@ -81,11 +82,11 @@ public abstract class Config {
         Executor io = ioExecutor();
         return CompletableFuture.supplyAsync(() -> read(file), io)
                 .thenApplyAsync(loaded -> {
-                    Snapshot pending = apply(file, loaded);
+                    Snapshot applied = apply(file, loaded);
                     if (afterApply != null) {
                         afterApply.run();
                     }
-                    return new WriteBack(loaded.text(), pending);
+                    return new WriteBack(loaded.text(), applied);
                 }, applyExecutor())
                 .thenAcceptAsync(this::writeBack, io);
     }
@@ -106,14 +107,30 @@ public abstract class Config {
     }
 
     private void writeBack(WriteBack change) {
-        if (change.pending() == null) {
+        if (!differs(change.source(), change.applied().text())) {
             return;
         }
         synchronized (writing) {
             if (Objects.equals(YamlFiles.readOrNull(file), change.source())) {
-                write(change.pending());
+                write(change.applied());
             }
         }
+    }
+
+    private static boolean differs(String source, String dump) {
+        return source == null || !YamlFiles.sameContent(source, dump)
+                && !sameValue(YamlReader.read(source), YamlReader.read(dump));
+    }
+
+    private static boolean sameValue(Object left, Object right) {
+        if (left instanceof Map<?, ?> a && right instanceof Map<?, ?> b) {
+            return a.keySet().equals(b.keySet())
+                    && a.entrySet().stream().allMatch(entry -> sameValue(entry.getValue(), b.get(entry.getKey())));
+        }
+        if (left instanceof Number a && right instanceof Number b) {
+            return a.doubleValue() == b.doubleValue();
+        }
+        return Objects.equals(left, right);
     }
 
     private static Loaded read(Path file) {
@@ -133,12 +150,11 @@ public abstract class Config {
         if (loaded.text() == null) {
             warnings.clear();
             onLoad();
-            return snapshot();
+        } else {
+            applyData(loaded.data());
+            settled = YamlFiles.checksum(loaded.text());
         }
-        applyData(loaded.data());
-        settled = YamlFiles.checksum(loaded.text());
-        Snapshot applied = snapshot();
-        return YamlFiles.sameContent(applied.text(), loaded.text()) ? null : applied;
+        return snapshot();
     }
 
     private synchronized Snapshot snapshot() {
@@ -156,7 +172,7 @@ public abstract class Config {
     private record Loaded(String text, Map<String, Object> data) {
     }
 
-    private record WriteBack(String source, Snapshot pending) {
+    private record WriteBack(String source, Snapshot applied) {
     }
 
     private record Snapshot(long number, String text) {

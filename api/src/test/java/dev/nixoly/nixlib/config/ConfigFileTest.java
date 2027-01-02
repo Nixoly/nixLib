@@ -103,6 +103,19 @@ class ConfigFileTest {
     }
 
     @Test
+    void ownCommentsSurviveEveryLoad() throws IOException {
+        load();
+        String own = "# agreed with the staff\n" + Files.readString(file).replace("limit: 3", "limit: 7 # was 3");
+        Files.writeString(file, own);
+
+        ConfigFile config = load();
+        config.reload();
+
+        assertThat(config.view().getInt("limit", 0)).isEqualTo(7);
+        assertThat(Files.readString(file)).isEqualTo(own);
+    }
+
+    @Test
     void unusableValuesUseTheFallback() {
         ConfigView view = new ConfigView(Map.of("limit", "many", "unit", "seconds", "delay", 1.5));
 
