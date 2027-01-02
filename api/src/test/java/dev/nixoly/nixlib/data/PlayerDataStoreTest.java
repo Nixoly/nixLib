@@ -9,9 +9,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 
@@ -296,5 +298,213 @@ class PlayerDataStoreTest {
         store.flush().get(2, TimeUnit.SECONDS);
         assertThat(disk).containsEntry(id, 6);
         assertThat(store.isLoaded(id)).isFalse();
+    }
+
+    @Test
+    void editsInQuickSuccessionDoNotKeepAnOfflineValue() throws Exception {
+        CountDownLatch gate = new CountDownLatch(1);
+        store = PlayerDataStore.<int[]>builder("edits")
+                .loader(id -> new int[]{disk.getOrDefault(id, 0)})
+                .saver((id, value) -> {
+                    try {
+                        gate.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    disk.put(id, value[0]);
+                })
+                .flushEvery(Duration.ZERO)
+                .logger(QUIET)
+                .build();
+        UUID id = UUID.randomUUID();
+
+        store.edit(id, value -> value[0] = 1).get(2, TimeUnit.SECONDS);
+        store.edit(id, value -> value[0] = 2).get(2, TimeUnit.SECONDS);
+        gate.countDown();
+        store.flush().get(5, TimeUnit.SECONDS);
+
+        assertThat(store.isLoaded(id)).isFalse();
+        assertThat(disk).containsEntry(id, 2);
+    }
+
+    @Test
+    void failedEditReleasesAnOfflineValue() throws Exception {
+        store = newStore(Duration.ZERO);
+        UUID id = UUID.randomUUID();
+
+        assertThatThrownBy(() -> store.edit(id, value -> {
+            throw new IllegalArgumentException("not enough coins");
+        }).get(2, TimeUnit.SECONDS)).hasRootCauseInstanceOf(IllegalArgumentException.class);
+        store.flush().get(2, TimeUnit.SECONDS);
+
+        assertThat(store.isLoaded(id)).isFalse();
+    }
+
+    @Test
+    void oneValueThatCannotBeSavedDoesNotHoldBackTheOthers() throws Exception {
+        UUID broken = UUID.randomUUID();
+        store = PlayerDataStore.<int[]>builder("one-broken")
+                .loader(id -> new int[]{0})
+                .saver(new PlayerDataStore.Saver<>() {
+                    @Override
+                    public void save(UUID id, int[] value) {
+                        saveAll(Map.of(id, value));
+                    }
+
+                    @Override
+                    public void saveAll(Map<UUID, int[]> values) {
+                        if (values.containsKey(broken)) {
+                            throw new IllegalStateException("value too long");
+                        }
+                        values.forEach((id, value) -> disk.put(id, value[0]));
+                    }
+                })
+                .flushEvery(Duration.ZERO)
+                .logger(QUIET)
+                .build();
+        for (int i = 0; i < 20; i++) {
+            UUID id = i == 0 ? broken : UUID.randomUUID();
+            store.load(id).get(2, TimeUnit.SECONDS);
+            store.modify(id, value -> value[0] = 7);
+        }
+
+        store.flush().get(5, TimeUnit.SECONDS);
+
+        assertThat(disk).hasSize(19).doesNotContainKey(broken);
+    }
+
+    @Test
+    void valueOfAPlayerWhoLeftIsReleasedOnceItIsSavedOnItsOwn() throws Exception {
+        UUID broken = UUID.randomUUID();
+        UUID left = UUID.randomUUID();
+        AtomicBoolean down = new AtomicBoolean(true);
+        store = PlayerDataStore.<int[]>builder("left")
+                .loader(id -> new int[]{0})
+                .saver((id, value) -> {
+                    if (down.get() || id.equals(broken)) {
+                        throw new IllegalStateException("not saved");
+                    }
+                    disk.put(id, value[0]);
+                })
+                .flushEvery(Duration.ZERO)
+                .logger(QUIET)
+                .build();
+        for (UUID id : List.of(broken, left)) {
+            store.load(id).get(2, TimeUnit.SECONDS);
+            store.modify(id, value -> value[0] = 7);
+        }
+        store.unload(left).get(2, TimeUnit.SECONDS);
+        assertThat(store.isLoaded(left)).isTrue();
+
+        down.set(false);
+        store.flush().get(5, TimeUnit.SECONDS);
+
+        assertThat(disk).containsOnlyKeys(left);
+        assertThat(store.loadedIds()).containsExactly(broken);
+    }
+
+    @Test
+    void unreachableDatabaseIsNotAskedForEveryValue() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        store = PlayerDataStore.<int[]>builder("down")
+                .loader(id -> new int[]{0})
+                .saver((id, value) -> {
+                    attempts.incrementAndGet();
+                    throw new IllegalStateException("database down");
+                })
+                .flushEvery(Duration.ZERO)
+                .logger(QUIET)
+                .build();
+        for (int i = 0; i < 50; i++) {
+            UUID id = UUID.randomUUID();
+            store.load(id).get(2, TimeUnit.SECONDS);
+            store.modify(id, value -> value[0] = 7);
+        }
+
+        store.flush().get(5, TimeUnit.SECONDS);
+
+        assertThat(attempts).hasValueLessThan(5);
+    }
+
+    @Test
+    void closeTriesEveryValueOnItsOwn() throws Exception {
+        store = PlayerDataStore.<int[]>builder("some-broken")
+                .loader(id -> new int[]{0})
+                .saver((id, value) -> {
+                    if (value[0] < 0) {
+                        throw new IllegalStateException("out of range");
+                    }
+                    disk.put(id, value[0]);
+                })
+                .flushEvery(Duration.ZERO)
+                .logger(QUIET)
+                .build();
+        for (int i = 1; i <= 6; i++) {
+            UUID id = new UUID(0L, i);
+            int coins = i < 6 ? -1 : 7;
+            store.load(id).get(2, TimeUnit.SECONDS);
+            store.modify(id, value -> value[0] = coins);
+        }
+
+        assertThat(store.close(Duration.ofSeconds(5))).isFalse();
+
+        assertThat(disk).containsOnly(Map.entry(new UUID(0L, 6L), 7));
+    }
+
+    @Test
+    void closeGivesUpOnADatabaseThatDoesNotAnswer() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        store = PlayerDataStore.<int[]>builder("silent")
+                .loader(id -> new int[]{0})
+                .saver((id, value) -> {
+                    attempts.incrementAndGet();
+                    try {
+                        Thread.sleep(1100);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    throw new IllegalStateException("timed out");
+                })
+                .flushEvery(Duration.ZERO)
+                .logger(QUIET)
+                .build();
+        for (int i = 0; i < 6; i++) {
+            UUID id = UUID.randomUUID();
+            store.load(id).get(2, TimeUnit.SECONDS);
+            store.modify(id, value -> value[0] = 7);
+        }
+
+        assertThat(store.close(Duration.ofSeconds(20))).isFalse();
+
+        assertThat(attempts).hasValue(2);
+    }
+
+    @Test
+    void closeReportsChangesItCouldNotSave() throws Exception {
+        List<String> reports = new CopyOnWriteArrayList<>();
+        Logger logger = Logger.getAnonymousLogger();
+        logger.setUseParentHandlers(false);
+        logger.setFilter(line -> {
+            reports.add(line.getMessage());
+            return false;
+        });
+        store = PlayerDataStore.<int[]>builder("last-save")
+                .loader(id -> new int[]{0})
+                .saver((id, value) -> {
+                    throw new IllegalStateException("database down");
+                })
+                .flushEvery(Duration.ZERO)
+                .logger(logger)
+                .build();
+        UUID id = UUID.randomUUID();
+        store.load(id).get(2, TimeUnit.SECONDS);
+        store.modify(id, value -> value[0] = 7);
+
+        assertThat(store.close(Duration.ofSeconds(5))).isFalse();
+
+        assertThat(reports).anyMatch(line -> line.contains("Closed before 1 changed values were saved: [" + id + "]"));
+        assertThat(store.modify(id, value -> value[0] = 8)).isFalse();
+        assertThatThrownBy(() -> store.edit(id, value -> value[0] = 8).get(2, TimeUnit.SECONDS))
+                .hasMessageContaining("last-save is closed");
     }
 }

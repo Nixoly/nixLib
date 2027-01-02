@@ -17,8 +17,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
@@ -95,16 +100,26 @@ class RedisMessengerTest {
     }
 
     private RedisMessenger connect(String id, boolean own) {
-        RedisMessenger messenger = RedisMessenger.builder("test")
-                .address("127.0.0.1", redis.port())
-                .serverId(id)
-                .receiveOwnMessages(own)
-                .reconnectDelay(Duration.ofMillis(50))
-                .deliverOn(Runnable::run)
-                .publishOn(Runnable::run)
-                .connect();
+        return connect(messenger(id).receiveOwnMessages(own));
+    }
+
+    private RedisMessenger connect(String id, Executor publisher, Executor delivery) {
+        return connect(messenger(id).publishOn(publisher).deliverOn(delivery));
+    }
+
+    private RedisMessenger connect(RedisMessenger.Builder builder) {
+        RedisMessenger messenger = builder.connect();
         opened.add(messenger);
         return messenger;
+    }
+
+    private RedisMessenger.Builder messenger(String id) {
+        return RedisMessenger.builder("test")
+                .address("127.0.0.1", redis.port())
+                .serverId(id)
+                .reconnectDelay(Duration.ofMillis(50))
+                .deliverOn(Runnable::run)
+                .publishOn(Runnable::run);
     }
 
     private static void awaitConnected(RedisMessenger... messengers) throws InterruptedException {
@@ -361,6 +376,161 @@ class RedisMessengerTest {
             assertThat(opener.isAlive()).isFalse();
             assertThatThrownBy(() -> lazy.get().publish("test", "late")).isInstanceOf(JedisException.class);
         }
+    }
+
+    @Test
+    void closingAPlainChannelSendsWhatIsStillQueued() throws Exception {
+        LinkedBlockingQueue<String> got = new LinkedBlockingQueue<>();
+        try (RedisChannel receiver = channel().onMessage(got::add).connect()) {
+            awaitSubscribers(1);
+            RedisChannel sender = channel().connect();
+            for (int i = 0; i < 50; i++) {
+                assertThat(sender.publish("m" + i)).isTrue();
+            }
+            sender.close();
+
+            assertThat(sender.publish("late")).isFalse();
+            for (int i = 0; i < 50; i++) {
+                assertThat(got.poll(5, TimeUnit.SECONDS)).isEqualTo("m" + i);
+            }
+            assertThat(receiver.connected()).isTrue();
+        }
+    }
+
+    @Test
+    void closingAPlainChannelTellsAboutAMessageItCouldNotSend() throws Exception {
+        List<String> warnings = new CopyOnWriteArrayList<>();
+        Logger logger = Logger.getAnonymousLogger();
+        logger.setUseParentHandlers(false);
+        logger.setFilter(line -> {
+            warnings.add(line.getMessage());
+            return false;
+        });
+        try (ServerSocket silent = new ServerSocket(0)) {
+            RedisChannel sender = RedisChannel.builder("test").address("127.0.0.1", silent.getLocalPort())
+                    .timeout(Duration.ofMillis(500)).logger(logger).connect();
+            sender.publish("lost");
+            sender.close();
+        }
+
+        assertThat(warnings).singleElement().asString().startsWith("Could not publish to Redis channel test");
+    }
+
+    @Test
+    void plainChannelSurvivesAnErrorInTheHandler() throws Exception {
+        LinkedBlockingQueue<String> got = new LinkedBlockingQueue<>();
+        try (RedisChannel receiver = channel().onMessage(message -> {
+            if (message.equals("nested too deep")) {
+                throw new StackOverflowError();
+            }
+            got.add(message);
+        }).connect(); RedisChannel sender = channel().connect()) {
+            awaitSubscribers(1);
+            sender.publish("nested too deep");
+            sender.publish("fine");
+
+            assertThat(got.poll(5, TimeUnit.SECONDS)).isEqualTo("fine");
+            assertThat(receiver.connected()).isTrue();
+        }
+    }
+
+    @Test
+    void messengerSurvivesAnErrorInAListener() throws Exception {
+        RedisMessenger lobby = connect("lobby", false);
+        RedisMessenger game = connect("game", false);
+        LinkedBlockingQueue<String> got = new LinkedBlockingQueue<>();
+        game.listen("state", (sender, payload) -> {
+            if (payload.equals("nested too deep")) {
+                throw new StackOverflowError();
+            }
+            got.add(payload);
+        });
+        awaitConnected(lobby, game);
+
+        lobby.publish("state", "nested too deep").get(5, TimeUnit.SECONDS);
+        lobby.publish("state", "fine").get(5, TimeUnit.SECONDS);
+
+        assertThat(got.poll(5, TimeUnit.SECONDS)).isEqualTo("fine");
+        assertThat(game.connected()).isTrue();
+    }
+
+    @Test
+    void messagesOfAChannelArriveInTheOrderTheyWereSent() throws Exception {
+        ExecutorService threads = Executors.newFixedThreadPool(8);
+        try {
+            RedisMessenger lobby = connect("lobby", threads, Runnable::run);
+            RedisMessenger game = connect("game", false);
+            List<String> got = new CopyOnWriteArrayList<>();
+            game.listen("state", (sender, payload) -> got.add(payload));
+            awaitConnected(lobby, game);
+
+            List<String> sent = new ArrayList<>();
+            CompletableFuture<Long> last = null;
+            for (int i = 0; i < 500; i++) {
+                sent.add("s" + i);
+                last = lobby.publish("state", "s" + i);
+            }
+            last.get(10, TimeUnit.SECONDS);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (got.size() < sent.size() && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+
+            assertThat(got).containsExactlyElementsOf(sent);
+        } finally {
+            threads.shutdownNow();
+        }
+    }
+
+    @Test
+    void closingAMessengerSendsWhatIsStillQueued() throws Exception {
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            RedisMessenger lobby = connect("lobby", task -> threads.execute(() -> {
+                try {
+                    Thread.sleep(20);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                task.run();
+            }), Runnable::run);
+            RedisMessenger game = connect("game", false);
+            LinkedBlockingQueue<String> got = new LinkedBlockingQueue<>();
+            game.listen("state", (sender, payload) -> got.add(payload));
+            awaitConnected(lobby, game);
+
+            for (int i = 0; i < 10; i++) {
+                lobby.publish("state", "s" + i);
+            }
+            lobby.close();
+
+            for (int i = 0; i < 10; i++) {
+                assertThat(got.poll(2, TimeUnit.SECONDS)).isEqualTo("s" + i);
+            }
+        } finally {
+            threads.shutdownNow();
+        }
+    }
+
+    @Test
+    void aBusyDeliveryExecutorDoesNotCostTheConnection() throws Exception {
+        AtomicInteger deliveries = new AtomicInteger();
+        RedisMessenger game = connect("game", Runnable::run, task -> {
+            if (deliveries.incrementAndGet() == 1) {
+                throw new RejectedExecutionException("queue full");
+            }
+            task.run();
+        });
+        RedisMessenger lobby = connect("lobby", false);
+        LinkedBlockingQueue<String> got = new LinkedBlockingQueue<>();
+        game.listen("state", (sender, payload) -> got.add(payload));
+        awaitConnected(lobby, game);
+
+        lobby.publish("state", "first").get(5, TimeUnit.SECONDS);
+        lobby.publish("state", "second").get(5, TimeUnit.SECONDS);
+
+        assertThat(got.poll(2, TimeUnit.SECONDS)).isEqualTo("second");
+        assertThat(game.connected()).isTrue();
     }
 
     private RedisChannel.Builder channel() {

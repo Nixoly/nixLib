@@ -14,11 +14,16 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
 import java.util.logging.Level;
 
 public final class RedisMessenger implements AutoCloseable {
+
+    private static final Duration STOP_WAIT = Duration.ofSeconds(2);
 
     private final String serverId;
     private final String prefix;
@@ -27,6 +32,8 @@ public final class RedisMessenger implements AutoCloseable {
     private final Executor publisher;
     private final LazyRedis pool;
     private final Map<String, List<BiConsumer<String, String>>> listeners = new ConcurrentHashMap<>();
+    private final Map<String, CompletableFuture<Long>> sending = new ConcurrentHashMap<>();
+    private final LogThrottle log = new LogThrottle(NixLib.logger(), Duration.ofMinutes(1));
     private final RedisSubscriber subscriber;
 
     private RedisMessenger(Builder builder) {
@@ -38,7 +45,6 @@ public final class RedisMessenger implements AutoCloseable {
         RedisOptions options = builder.options;
         JedisClientConfig client = options.client(builder.prefix + "-" + serverId);
         this.pool = options.lazy(client);
-        LogThrottle log = new LogThrottle(NixLib.logger(), Duration.ofMinutes(1));
         this.subscriber = new RedisSubscriber(builder.prefix + "-redis-subscriber", options, client, prefix + "*", true, this::receive,
                 reason -> log.warn("lost", "Redis subscriber lost its connection to " + options.address + ", reconnecting: " + reason));
         subscriber.start();
@@ -66,12 +72,24 @@ public final class RedisMessenger implements AutoCloseable {
     public CompletableFuture<Long> publish(String channel, String payload) {
         String wire = prefix + checkChannel(channel);
         String body = serverId + '\n' + Objects.requireNonNull(payload, "payload");
-        return CompletableFuture.supplyAsync(() -> pool.get().publish(wire, body), publisherExecutor());
+        Executor executor = publisherExecutor();
+        CompletableFuture<Long> sent = sending.compute(wire, (key, before) ->
+                (before == null ? CompletableFuture.<Long>completedFuture(null) : before)
+                        .handleAsync((count, error) -> pool.get().publish(wire, body), executor));
+        sent.whenComplete((count, error) -> sending.remove(wire, sent));
+        return sent;
     }
 
     @Override
     public void close() {
         subscriber.close();
+        try {
+            CompletableFuture.allOf(sending.values().toArray(CompletableFuture[]::new)).get(STOP_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            log.warn("unsent", "Some Redis messages were not sent before closing: " + e);
+        }
         pool.close();
     }
 
@@ -96,17 +114,21 @@ public final class RedisMessenger implements AutoCloseable {
             for (BiConsumer<String, String> handler : handlers) {
                 try {
                     handler.accept(sender, payload);
-                } catch (RuntimeException e) {
+                } catch (Throwable e) {
                     NixLib.logger().log(Level.SEVERE, "Redis listener for " + wireChannel + " failed", e);
                 }
             }
         };
-        if (delivery != null) {
-            delivery.execute(dispatch);
-        } else if (NixLib.isBootstrapped()) {
-            NixLib.get().scheduler().runGlobal(dispatch);
-        } else {
-            dispatch.run();
+        try {
+            if (delivery != null) {
+                delivery.execute(dispatch);
+            } else if (NixLib.isBootstrapped()) {
+                NixLib.get().scheduler().runGlobal(dispatch);
+            } else {
+                dispatch.run();
+            }
+        } catch (RuntimeException e) {
+            log.warn("deliver", "Could not deliver a message from Redis channel " + wireChannel + ": " + e);
         }
     }
 

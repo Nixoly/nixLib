@@ -16,6 +16,7 @@ import java.util.logging.Logger;
 public final class RedisChannel implements AutoCloseable {
 
     private static final Duration STOP_WAIT = Duration.ofSeconds(2);
+    private static final String WAKE_UP = new String();
 
     private final String channel;
     private final Consumer<String> handler;
@@ -79,20 +80,24 @@ public final class RedisChannel implements AutoCloseable {
             return;
         }
         running = false;
-        outbox.clear();
-        sender.interrupt();
+        outbox.offer(WAKE_UP);
         if (subscriber != null) {
             subscriber.close();
         }
+        if (Thread.currentThread() != sender) {
+            try {
+                sender.join(STOP_WAIT.toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        long unsent = outbox.stream().filter(message -> message != WAKE_UP).count();
+        outbox.clear();
+        if (unsent > 0L) {
+            log.warn("unsent", unsent + " messages for Redis channel " + channel + " were not sent before it closed.");
+        }
+        sender.interrupt();
         publisher.close();
-        if (Thread.currentThread() == sender) {
-            return;
-        }
-        try {
-            sender.join(STOP_WAIT.toMillis());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 
     private void start() {
@@ -103,16 +108,16 @@ public final class RedisChannel implements AutoCloseable {
     }
 
     private void sendLoop() {
-        while (running) {
+        while (running || !outbox.isEmpty()) {
             try {
                 String message = outbox.take();
-                publisher.get().publish(channel, message);
+                if (message != WAKE_UP) {
+                    publisher.get().publish(channel, message);
+                }
             } catch (InterruptedException e) {
                 return;
             } catch (JedisException e) {
-                if (running) {
-                    log.warn("send", "Could not publish to Redis channel " + channel + ": " + e.getMessage());
-                }
+                log.warn("send", "Could not publish to Redis channel " + channel + ": " + e.getMessage());
             }
         }
     }
@@ -123,7 +128,7 @@ public final class RedisChannel implements AutoCloseable {
         }
         try {
             handler.accept(message);
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             log.warn("handler", "Handling a message from Redis channel " + channel + " failed: " + e);
         }
     }

@@ -24,7 +24,8 @@ public final class RedisLock implements DataLock, AutoCloseable {
             + "if owner == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) end "
             + "if owner then return 0 end "
             + "redis.call('set', KEYS[1], ARGV[1], 'PX', ARGV[2]) return 1";
-    private static final String RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+    private static final String RELEASE = "for _, key in ipairs(KEYS) do "
+            + "if redis.call('get', key) == ARGV[1] then redis.call('del', key) end end return 1";
     private static final String RENEW = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
 
     private final String prefix;
@@ -55,7 +56,7 @@ public final class RedisLock implements DataLock, AutoCloseable {
             return thread;
         });
         requests.start();
-        renewer.scheduleWithFixedDelay(this::renewAll, ttlMillis / 3, ttlMillis / 3, TimeUnit.MILLISECONDS);
+        renewer.schedule(this::renewAll, ttlMillis / 3, TimeUnit.MILLISECONDS);
     }
 
     public static Builder builder(String prefix) {
@@ -67,11 +68,13 @@ public final class RedisLock implements DataLock, AutoCloseable {
         if (held(id)) {
             return true;
         }
-        return held.compute(id, (key, before) -> {
-            long askedAt = System.nanoTime();
-            Object acquired = pool.get().eval(ACQUIRE, List.of(prefix + id), List.of(token, Long.toString(ttlMillis)));
-            return Long.valueOf(1L).equals(acquired) ? askedAt : null;
-        }) != null;
+        return held.compute(id, (key, before) -> acquire(id)) != null;
+    }
+
+    private Long acquire(UUID id) {
+        long askedAt = System.nanoTime();
+        Object acquired = pool.get().eval(ACQUIRE, List.of(prefix + id), List.of(token, Long.toString(ttlMillis)));
+        return Long.valueOf(1L).equals(acquired) ? askedAt : null;
     }
 
     @Override
@@ -83,13 +86,17 @@ public final class RedisLock implements DataLock, AutoCloseable {
     @Override
     public void release(UUID id) {
         held.computeIfPresent(id, (key, renewedAt) -> {
-            try {
-                pool.get().eval(RELEASE, List.of(prefix + id), List.of(token));
-            } catch (JedisException e) {
-                log.warn("release", "Could not release a Redis lock, it expires in " + ttlMillis + " ms: " + e.getMessage());
-            }
+            release(List.of(prefix + id));
             return null;
         });
+    }
+
+    private void release(List<String> keys) {
+        try {
+            pool.get().eval(RELEASE, keys, List.of(token));
+        } catch (JedisException e) {
+            log.warn("release", "Could not release a Redis lock, it expires in " + ttlMillis + " ms: " + e.getMessage());
+        }
     }
 
     @Override
@@ -110,7 +117,11 @@ public final class RedisLock implements DataLock, AutoCloseable {
     public void close() {
         renewer.shutdownNow();
         requests.close();
-        List.copyOf(held.keySet()).forEach(this::release);
+        List<String> keys = held.keySet().stream().map(id -> prefix + id).toList();
+        held.clear();
+        if (!keys.isEmpty()) {
+            release(keys);
+        }
         pool.close();
     }
 
@@ -127,22 +138,35 @@ public final class RedisLock implements DataLock, AutoCloseable {
     }
 
     private void renewAll() {
-        for (Map.Entry<UUID, Long> entry : held.entrySet()) {
-            UUID id = entry.getKey();
-            Long before = entry.getValue();
-            long askedAt = System.nanoTime();
-            try {
-                Object renewed = pool.get().eval(RENEW, List.of(prefix + id), List.of(token, Long.toString(ttlMillis)));
-                if (Long.valueOf(1L).equals(renewed)) {
-                    held.replace(id, before, askedAt);
-                } else if (held.remove(id, before)) {
-                    log.warn("expired", "The Redis lock for " + id + " expired and was lost");
-                }
-            } catch (JedisException e) {
-                log.warn("renew", "Could not renew Redis locks: " + e.getMessage());
-                return;
+        long next = ttlMillis / 3;
+        try {
+            for (Map.Entry<UUID, Long> entry : held.entrySet()) {
+                renew(entry.getKey(), entry.getValue());
+            }
+        } catch (RuntimeException e) {
+            log.warn("renew", "Could not renew Redis locks: " + e.getMessage());
+            next = Math.min(next, Math.max(100L, ttlMillis / 30));
+        } finally {
+            if (!renewer.isShutdown()) {
+                renewer.schedule(this::renewAll, next, TimeUnit.MILLISECONDS);
             }
         }
+    }
+
+    private void renew(UUID id, Long before) {
+        long askedAt = System.nanoTime();
+        Object renewed = pool.get().eval(RENEW, List.of(prefix + id), List.of(token, Long.toString(ttlMillis)));
+        if (Long.valueOf(1L).equals(renewed)) {
+            held.replace(id, before, askedAt);
+            return;
+        }
+        held.computeIfPresent(id, (key, renewedAt) -> {
+            Long again = held(id) ? acquire(id) : null;
+            if (again == null) {
+                log.warn("expired", "The Redis lock for " + id + " expired and was lost");
+            }
+            return again;
+        });
     }
 
     public static final class Builder {
