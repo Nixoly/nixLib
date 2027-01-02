@@ -16,6 +16,8 @@ public final class ItemArrayCodec {
     private static final int MAGIC = 0x4E49;
     private static final byte FORMAT_NBT = 1;
     private static final byte FORMAT_OBJECT = 2;
+    private static final byte COUNTED = 0x10;
+    private static final int LARGEST_STACK = 99;
     private static final int MAX_SLOTS = 1 << 16;
     private static final int MAX_ITEM_BYTES = 16 << 20;
     private static final boolean NATIVE = hasNativeBytes();
@@ -53,11 +55,12 @@ public final class ItemArrayCodec {
             throw new IllegalArgumentException("too many slots: " + items.length);
         }
         byte format = NATIVE ? FORMAT_NBT : FORMAT_OBJECT;
+        boolean counted = hasLargeStack(items);
         int count = filled(items);
         ByteArrayOutputStream bytes = new ByteArrayOutputStream(64 + count * 192);
         try (DataOutputStream out = new DataOutputStream(bytes)) {
             out.writeShort(MAGIC);
-            out.writeByte(format);
+            out.writeByte(counted ? format | COUNTED : format);
             writeVarInt(out, items.length);
             writeVarInt(out, count);
             for (int slot = 0; slot < items.length; slot++) {
@@ -65,8 +68,11 @@ public final class ItemArrayCodec {
                 if (empty(item)) {
                     continue;
                 }
-                byte[] data = encodeItem(item, format);
+                byte[] data = encodeItem(counted ? single(item) : item, format);
                 writeVarInt(out, slot);
+                if (counted) {
+                    writeVarInt(out, item.getAmount());
+                }
                 writeVarInt(out, data.length);
                 out.write(data);
             }
@@ -82,9 +88,11 @@ public final class ItemArrayCodec {
         }
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
             in.readUnsignedShort();
-            byte format = in.readByte();
+            byte header = in.readByte();
+            boolean counted = (header & COUNTED) != 0;
+            byte format = (byte) (header & ~COUNTED);
             if (format != FORMAT_NBT && format != FORMAT_OBJECT) {
-                throw new IllegalArgumentException("unknown item format " + format);
+                throw new IllegalArgumentException("unknown item format " + header);
             }
             int size = readVarInt(in);
             int count = readVarInt(in);
@@ -94,13 +102,17 @@ public final class ItemArrayCodec {
             ItemStack[] items = new ItemStack[size];
             for (int i = 0; i < count; i++) {
                 int slot = readVarInt(in);
+                int amount = counted ? readVarInt(in) : 1;
                 int length = readVarInt(in);
-                if (slot < 0 || slot >= size || length <= 0 || length > MAX_ITEM_BYTES || length > in.available()) {
+                if (slot < 0 || slot >= size || amount <= 0 || length <= 0 || length > MAX_ITEM_BYTES || length > in.available()) {
                     throw new IllegalArgumentException("corrupt item entry at " + i);
                 }
                 byte[] item = new byte[length];
                 in.readFully(item);
                 items[slot] = decodeItem(item, format);
+                if (counted) {
+                    items[slot].setAmount(amount);
+                }
             }
             return items;
         } catch (IOException e) {
@@ -160,6 +172,21 @@ public final class ItemArrayCodec {
         } catch (IOException | ClassNotFoundException e) {
             throw new IllegalArgumentException("failed to decode item", e);
         }
+    }
+
+    private static boolean hasLargeStack(ItemStack[] items) {
+        for (ItemStack item : items) {
+            if (!empty(item) && item.getAmount() > LARGEST_STACK) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static ItemStack single(ItemStack item) {
+        ItemStack one = item.clone();
+        one.setAmount(1);
+        return one;
     }
 
     private static boolean empty(ItemStack item) {

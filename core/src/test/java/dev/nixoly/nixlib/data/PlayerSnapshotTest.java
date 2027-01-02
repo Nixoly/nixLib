@@ -1,6 +1,7 @@
 package dev.nixoly.nixlib.data;
 
 import be.seeseemelk.mockbukkit.MockBukkit;
+import be.seeseemelk.mockbukkit.MockUnsafeValues;
 import be.seeseemelk.mockbukkit.ServerMock;
 import be.seeseemelk.mockbukkit.entity.PlayerMock;
 import dev.nixoly.nixlib.NixLib;
@@ -17,6 +18,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.EnumSet;
 import java.util.concurrent.CompletableFuture;
 
@@ -30,7 +33,13 @@ class PlayerSnapshotTest {
 
     @BeforeEach
     void setUp() {
-        server = MockBukkit.mock();
+        ItemValues values = new ItemValues();
+        server = MockBukkit.mock(new ServerMock() {
+            @Override
+            public MockUnsafeValues getUnsafe() {
+                return values;
+            }
+        });
         NixLib.bootstrap(MockBukkit.createMockPlugin("nixlib"));
         player = addPlayer("Alex");
     }
@@ -39,6 +48,20 @@ class PlayerSnapshotTest {
         PlayerMock created = new FullPlayer(server, name);
         server.addPlayer(created);
         return created;
+    }
+
+    private static final class ItemValues extends MockUnsafeValues {
+
+        @Override
+        public byte[] serializeItem(ItemStack item) {
+            return (item.getType() + " " + item.getAmount()).getBytes(StandardCharsets.UTF_8);
+        }
+
+        @Override
+        public ItemStack deserializeItem(byte[] data) {
+            String[] parts = new String(data, StandardCharsets.UTF_8).split(" ");
+            return new ItemStack(Material.valueOf(parts[0]), Integer.parseInt(parts[1]));
+        }
     }
 
     private static final class FullPlayer extends PlayerMock {
@@ -57,6 +80,12 @@ class PlayerSnapshotTest {
         @Override
         public void setExhaustion(float value) {
             this.exhaustion = value;
+        }
+
+        @Override
+        public double getMaxHealth() {
+            PotionEffect boost = getPotionEffect(PotionEffectType.HEALTH_BOOST);
+            return boost == null ? 20.0 : 24.0 + 4.0 * boost.getAmplifier();
         }
 
         @Override
@@ -154,6 +183,101 @@ class PlayerSnapshotTest {
         assertThat(player.getInventory().getItem(0)).isEqualTo(new ItemStack(Material.DIAMOND_SWORD));
         assertThat(player.getLevel()).isZero();
         assertThat(player.getActivePotionEffects()).isEmpty();
+    }
+
+    @Test
+    void itemLiftedAfterTheCaptureIsNotDoubled() {
+        player.getInventory().setItem(0, new ItemStack(Material.DIAMOND, 10));
+        PlayerSnapshot snapshot = PlayerSnapshot.capture(player);
+        player.setItemOnCursor(player.getInventory().getItem(0));
+        player.getInventory().setItem(0, null);
+
+        snapshot.restore(player, EnumSet.of(PlayerSnapshot.Part.INVENTORY)).join();
+
+        assertThat(player.getInventory().getItem(0)).isEqualTo(new ItemStack(Material.DIAMOND, 10));
+        assertThat(player.getItemOnCursor().getType()).isEqualTo(Material.AIR);
+    }
+
+    @Test
+    void itemOnTheCursorComesBack() {
+        player.setItemOnCursor(new ItemStack(Material.DIAMOND, 10));
+        PlayerSnapshot snapshot = PlayerSnapshot.capture(player);
+        PlayerMock other = addPlayer("Steve");
+
+        PlayerSnapshot.reset(player);
+        snapshot.restore(player).join();
+        PlayerSnapshot.decode(snapshot.encode()).restore(other).join();
+
+        assertThat(player.getItemOnCursor()).isEqualTo(new ItemStack(Material.DIAMOND, 10));
+        assertThat(other.getItemOnCursor()).isEqualTo(new ItemStack(Material.DIAMOND, 10));
+    }
+
+    @Test
+    void snapshotsOfOlderVersionsStillLoad() {
+        PlayerSnapshot old = PlayerSnapshot.decode(Base64.getDecoder().decode(
+                "TlhQUwEAAAAFTkkBKQAAAAAFTkkBGwAAAAAAAAAABz8AAAAAAAAAQCIAAAAAAAAAAAAGQKAAAD/AAAD////sAAABLAAJQURWRU5U"
+                        + "VVJFAAABJ/KOmdpbRT6Qt6NnOB+jjgAAAAAAAAAAQBQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAPbWluZWNyYWZ0OnNw"
+                        + "ZWVkAAACWAAAAAEBAQE="));
+        player.setItemOnCursor(new ItemStack(Material.DIRT));
+
+        old.restore(player).join();
+
+        assertThat(player.getLevel()).isEqualTo(7);
+        assertThat(player.getHealth()).isEqualTo(9.0);
+        assertThat(player.getGameMode()).isEqualTo(GameMode.ADVENTURE);
+        assertThat(player.getPotionEffect(PotionEffectType.SPEED).getAmplifier()).isEqualTo(1);
+        assertThat(player.getItemOnCursor().getType()).isEqualTo(Material.AIR);
+    }
+
+    @Test
+    void healthFromAHealthBoostComesBack() {
+        player.addPotionEffect(new PotionEffect(PotionEffectType.HEALTH_BOOST, 600, 1));
+        player.setHealth(28.0);
+        PlayerSnapshot snapshot = PlayerSnapshot.capture(player);
+        PlayerSnapshot.reset(player);
+
+        snapshot.restore(player).join();
+
+        assertThat(player.getHealth()).isEqualTo(28.0);
+    }
+
+    @Test
+    void snapshotOfADeadPlayerDoesNotKill() {
+        player.setHealth(0.0);
+        PlayerSnapshot snapshot = PlayerSnapshot.capture(player);
+        PlayerMock other = addPlayer("Steve");
+
+        snapshot.restore(other).join();
+
+        assertThat(other.isDead()).isFalse();
+        assertThat(other.getHealth()).isEqualTo(1.0);
+    }
+
+    @Test
+    void restoreFromAnotherThreadWaitsForTheServerThread() {
+        dressUp();
+        PlayerSnapshot snapshot = PlayerSnapshot.capture(player);
+        PlayerSnapshot.reset(player);
+
+        CompletableFuture<Boolean> restored = CompletableFuture.supplyAsync(() -> snapshot.restore(player)).join();
+        assertThat(restored).isNotDone();
+        server.getScheduler().performOneTick();
+
+        assertThat(restored).isCompletedWithValue(true);
+        assertSameAsDressed(player);
+    }
+
+    @Test
+    void restoreFailsWhenThePlayerLeftOrThePluginIsDisabled() {
+        PlayerSnapshot snapshot = PlayerSnapshot.capture(player);
+
+        CompletableFuture<Boolean> left = CompletableFuture.supplyAsync(() -> snapshot.restore(player)).join();
+        player.disconnect();
+        server.getScheduler().performOneTick();
+        assertThat(left).isCompletedExceptionally();
+
+        server.getPluginManager().disablePlugin(NixLib.get().plugin());
+        assertThat(CompletableFuture.supplyAsync(() -> snapshot.restore(player)).join()).isCompletedExceptionally();
     }
 
     private static void assertSameAsDressed(PlayerMock target) {

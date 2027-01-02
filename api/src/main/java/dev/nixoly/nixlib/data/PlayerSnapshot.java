@@ -1,6 +1,7 @@
 package dev.nixoly.nixlib.data;
 
 import dev.nixoly.nixlib.NixLib;
+import dev.nixoly.nixlib.concurrent.Futures;
 import dev.nixoly.nixlib.serializers.ItemArrayCodec;
 import dev.nixoly.nixlib.world.WorldThreadAccess;
 import org.bukkit.Bukkit;
@@ -65,12 +66,13 @@ public final class PlayerSnapshot {
     private final float yaw;
     private final float pitch;
     private final List<PotionEffect> effects;
+    private final ItemStack[] cursor;
 
     private PlayerSnapshot(ItemStack[] inventory, ItemStack[] enderChest, int heldSlot, int level, float exp,
                            int totalExperience, double health, int food, float saturation, float exhaustion,
                            int fireTicks, int remainingAir, GameMode gameMode, boolean allowFlight, boolean flying,
                            UUID worldId, double x, double y, double z, float yaw, float pitch,
-                           List<PotionEffect> effects) {
+                           List<PotionEffect> effects, ItemStack[] cursor) {
         this.inventory = inventory;
         this.enderChest = enderChest;
         this.heldSlot = heldSlot;
@@ -93,6 +95,7 @@ public final class PlayerSnapshot {
         this.yaw = yaw;
         this.pitch = pitch;
         this.effects = List.copyOf(effects);
+        this.cursor = cursor;
     }
 
     public static PlayerSnapshot capture(Player player) {
@@ -108,7 +111,8 @@ public final class PlayerSnapshot {
                 player.getFireTicks(), player.getRemainingAir(),
                 player.getGameMode(), player.getAllowFlight(), player.isFlying(),
                 world == null ? null : world.getUID(), at.getX(), at.getY(), at.getZ(), at.getYaw(), at.getPitch(),
-                new ArrayList<>(player.getActivePotionEffects()));
+                new ArrayList<>(player.getActivePotionEffects()),
+                ItemArrayCodec.snapshot(new ItemStack[]{player.getItemOnCursor()}));
     }
 
     @SuppressWarnings("deprecation")
@@ -139,14 +143,9 @@ public final class PlayerSnapshot {
         if (WorldThreadAccess.canReadBlocks(player) || !NixLib.isBootstrapped()) {
             return apply(player, wanted);
         }
-        CompletableFuture<Boolean> result = new CompletableFuture<>();
-        NixLib.get().scheduler().runFor(player, () -> apply(player, wanted).whenComplete((done, error) -> {
-            if (error != null) {
-                result.completeExceptionally(error);
-            } else {
-                result.complete(done);
-            }
-        }));
+        CompletableFuture<Void> start = new CompletableFuture<>();
+        CompletableFuture<Boolean> result = Futures.onEntity(start, player).thenCompose(ignored -> apply(player, wanted));
+        start.complete(null);
         return result;
     }
 
@@ -194,6 +193,7 @@ public final class PlayerSnapshot {
                 out.writeBoolean(effect.hasParticles());
                 out.writeBoolean(effect.hasIcon());
             }
+            writeBytes(out, ItemArrayCodec.encode(cursor));
         } catch (IOException e) {
             throw new IllegalStateException("snapshot encoding failed", e);
         }
@@ -246,9 +246,10 @@ public final class PlayerSnapshot {
                     effects.add(new PotionEffect(type, duration, amplifier, ambient, particles, icon));
                 }
             }
+            ItemStack[] cursor = in.available() > 0 ? ItemArrayCodec.decode(readBytes(in)) : new ItemStack[1];
             return new PlayerSnapshot(inventory, enderChest, heldSlot, level, exp, totalExperience, health, food,
                     saturation, exhaustion, fireTicks, remainingAir, gameMode, allowFlight, flying, worldId,
-                    x, y, z, yaw, pitch, effects);
+                    x, y, z, yaw, pitch, effects, cursor);
         } catch (IOException e) {
             throw new IllegalArgumentException("not a player snapshot", e);
         }
@@ -259,6 +260,7 @@ public final class PlayerSnapshot {
         if (parts.contains(Part.INVENTORY)) {
             PlayerInventory inv = player.getInventory();
             inv.setContents(ItemArrayCodec.snapshot(inventory));
+            player.setItemOnCursor(ItemArrayCodec.snapshot(cursor)[0]);
             inv.setHeldItemSlot(heldSlot);
         }
         if (parts.contains(Part.ENDER_CHEST)) {
@@ -276,11 +278,6 @@ public final class PlayerSnapshot {
             player.setAllowFlight(allowFlight);
             player.setFlying(allowFlight && flying);
         }
-        if (parts.contains(Part.HEALTH)) {
-            player.setHealth(Math.max(0.0, Math.min(health, player.getMaxHealth())));
-            player.setFireTicks(fireTicks);
-            player.setRemainingAir(remainingAir);
-        }
         if (parts.contains(Part.FOOD)) {
             player.setFoodLevel(food);
             player.setSaturation(saturation);
@@ -291,6 +288,11 @@ public final class PlayerSnapshot {
                 player.removePotionEffect(effect.getType());
             }
             player.addPotionEffects(effects);
+        }
+        if (parts.contains(Part.HEALTH)) {
+            player.setHealth(Math.min(health > 0.0 ? health : 1.0, player.getMaxHealth()));
+            player.setFireTicks(fireTicks);
+            player.setRemainingAir(remainingAir);
         }
         if (!parts.contains(Part.LOCATION)) {
             return CompletableFuture.completedFuture(true);
