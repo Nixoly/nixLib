@@ -70,7 +70,10 @@ public final class DebugLog {
     }
 
     public boolean enabled(String category) {
-        return all || enabled.contains(category) || !watchers.isEmpty() && watched(category);
+        if (all) return true;
+        if (enabled.isEmpty() && watchers.isEmpty()) return false;
+        String key = key(category);
+        return enabled.contains(key) || watched(key);
     }
 
     public Set<String> categories() {
@@ -88,7 +91,8 @@ public final class DebugLog {
     }
 
     public void watch(Audience audience, String category) {
-        watchers.computeIfAbsent(audience, a -> ConcurrentHashMap.newKeySet()).add(key(category));
+        String key = key(category);
+        watchers.computeIfAbsent(audience, a -> ConcurrentHashMap.newKeySet()).add(key.equals("all") ? "*" : key);
     }
 
     public void unwatch(Audience audience) {
@@ -108,7 +112,8 @@ public final class DebugLog {
     }
 
     private void emit(String category, String message) {
-        if (all || enabled.contains(category)) {
+        String key = key(category);
+        if (all || enabled.contains(key)) {
             logger.info("[debug/" + category + "] " + message);
             FileLog target = file;
             if (target != null) {
@@ -119,7 +124,7 @@ public final class DebugLog {
             Component line = null;
             for (Map.Entry<Audience, Set<String>> entry : watchers.entrySet()) {
                 Set<String> wanted = entry.getValue();
-                if (wanted.contains(category) || wanted.contains("*")) {
+                if (wanted.contains(key) || wanted.contains("*")) {
                     if (line == null) {
                         line = ColorUtils.translate(format.replace("{category}", category))
                                 .replaceText(builder -> builder.matchLiteral("{message}").replacement(message));
@@ -130,9 +135,9 @@ public final class DebugLog {
         }
     }
 
-    private boolean watched(String category) {
+    private boolean watched(String key) {
         for (Set<String> wanted : watchers.values()) {
-            if (wanted.contains(category) || wanted.contains("*")) {
+            if (wanted.contains(key) || wanted.contains("*")) {
                 return true;
             }
         }

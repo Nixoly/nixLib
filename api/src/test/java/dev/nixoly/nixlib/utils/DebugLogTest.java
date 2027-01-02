@@ -30,6 +30,29 @@ class DebugLogTest {
     }
 
     @Test
+    void categoriesMatchInAnyCase() {
+        List<String> lines = new ArrayList<>();
+        DebugLog debug = DebugLog.create(capture(lines));
+        List<Component> seen = new ArrayList<>();
+        Audience admin = new Audience() {
+            @Override
+            public void sendMessage(Component message) {
+                seen.add(message);
+            }
+        };
+
+        assertThat(debug.enabled("Shop")).isFalse();
+        debug.enable("Shop");
+        debug.debug("Shop", "bought");
+        debug.watch(admin, "All");
+        debug.debug("Regions", "entered spawn");
+
+        assertThat(debug.enabled("SHOP")).isTrue();
+        assertThat(lines).containsExactly("[debug/Shop] bought");
+        assertThat(seen).extracting(ColorUtils::stripColor).containsExactly("[debug/Regions] entered spawn");
+    }
+
+    @Test
     void watchersGetCategoriesTheyAskedFor() {
         List<String> lines = new ArrayList<>();
         DebugLog debug = DebugLog.create(capture(lines));

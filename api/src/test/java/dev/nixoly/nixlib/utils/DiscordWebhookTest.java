@@ -4,6 +4,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -12,6 +14,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -95,6 +100,48 @@ class DiscordWebhookTest {
                 .contains("\"value\":\"" + "v".repeat(1021) + "...\"")
                 .contains("\"author\":{\"name\":\"Console\",\"url\":\"https://example.com\",\"icon_url\":\"https://example.com/i.png\"}");
         assertThat(bodies.get(1)).isEqualTo("{\"content\":\"as is\"}");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"discord.com/api/webhooks/1/s3cret", "https://discord.com/api/webhooks/1/s3cret ", "ftp://s3cret"})
+    void badUrlIsNotRepeatedInTheError(String bad) {
+        assertThatThrownBy(() -> DiscordWebhook.builder(bad)).isInstanceOf(IllegalArgumentException.class).hasNoCause()
+                .hasMessageStartingWith("webhook url").hasMessageNotContaining("s3cret");
+    }
+
+    @Test
+    void blankNamesAreLeftOutAndLongOnesCut() {
+        assertThat(DiscordWebhook.message().content("x").json("", " ")).isEqualTo("{\"content\":\"x\",\"allowed_mentions\":{\"parse\":[]}}");
+        assertThat(DiscordWebhook.message().content("x").username("").json("Server", null)).contains("\"username\":\"Server\"");
+        assertThat(DiscordWebhook.message().content("x").username("n".repeat(90)).json(null, null))
+                .contains("\"username\":\"" + "n".repeat(77) + "...\"");
+    }
+
+    @Test
+    void rejectedMessagesAreLogged() {
+        List<String> warnings = new CopyOnWriteArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                warnings.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        Logger.getLogger("nixLib").addHandler(handler);
+        try (DiscordWebhook hook = DiscordWebhook.builder(url.replace("/hook", "/deleted")).build()) {
+            assertThatThrownBy(() -> hook.send("lost").join()).hasMessageContaining("HTTP 404");
+        } finally {
+            Logger.getLogger("nixLib").removeHandler(handler);
+        }
+
+        assertThat(warnings).singleElement().asString().contains("HTTP 404").doesNotContain("/deleted");
     }
 
     @Test

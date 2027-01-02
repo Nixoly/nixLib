@@ -148,10 +148,15 @@ public final class WebhookDispatcher<T> implements AutoCloseable {
     }
 
     private void abandon() {
+        int left = 0;
         for (Lane<T> lane : lanes.values()) {
             for (Item<T> item : lane.drain()) {
                 item.done().completeExceptionally(new CancellationException("webhook dispatcher closed"));
+                left++;
             }
+        }
+        if (left > 0) {
+            warn("closed", left + " Discord webhook message(s) were not sent before closing.");
         }
     }
 
@@ -191,7 +196,7 @@ public final class WebhookDispatcher<T> implements AutoCloseable {
     private long step(Lane<T> lane) {
         try {
             return advance(lane);
-        } catch (RuntimeException error) {
+        } catch (Throwable error) {
             warn("broken:" + lane.name, "Could not prepare the '" + lane.name + "' Discord webhook: " + error);
             lane.notBefore = now() + firstRetryMs;
             return lane.notBefore;
@@ -202,7 +207,7 @@ public final class WebhookDispatcher<T> implements AutoCloseable {
         if (stopped || lane.idle()) {
             return Long.MAX_VALUE;
         }
-        long ready = Math.max(lane.notBefore, globalPauseUntil);
+        long ready = readyAt(lane);
         if (ready > now()) {
             return ready;
         }
@@ -212,7 +217,12 @@ public final class WebhookDispatcher<T> implements AutoCloseable {
         if (lane.inFlight != null) {
             deliver(lane);
         }
-        return lane.idle() ? Long.MAX_VALUE : Math.max(lane.notBefore, globalPauseUntil);
+        return lane.idle() ? Long.MAX_VALUE : readyAt(lane);
+    }
+
+    private long readyAt(Lane<T> lane) {
+        long ready = Math.max(lane.notBefore, globalPauseUntil);
+        return closing ? ready : Math.max(ready, lane.spacedUntil);
     }
 
     private Batch<T> nextBatch(Lane<T> lane) {
@@ -230,7 +240,7 @@ public final class WebhookDispatcher<T> implements AutoCloseable {
             DiscordWebhook.Message message;
             try {
                 message = route.renderer().apply(item.value());
-            } catch (RuntimeException error) {
+            } catch (Throwable error) {
                 warn("render:" + lane.name, "Could not build a message for the '" + lane.name + "' Discord webhook: " + error);
                 lane.take(item);
                 item.done().completeExceptionally(error);
@@ -266,8 +276,8 @@ public final class WebhookDispatcher<T> implements AutoCloseable {
                     .build();
             return new Batch<>(request, items);
         } catch (IllegalArgumentException badUrl) {
-            warn("rejected:" + lane.name, "The '" + lane.name + "' Discord webhook url is not valid: " + badUrl.getMessage());
-            lane.finish(items, 0L, badUrl);
+            warn("rejected:" + lane.name, "The '" + lane.name + "' Discord webhook url is not valid.");
+            lane.finish(items, now(), new IllegalArgumentException("webhook url is not valid"));
             return null;
         }
     }
@@ -285,11 +295,8 @@ public final class WebhookDispatcher<T> implements AutoCloseable {
         }
         long now = now();
         if (reply.ok()) {
-            long next = now + minIntervalMs;
-            if (reply.remaining() == 0D && reply.resetAfterMs() > 0L) {
-                next = Math.max(next, now + reply.resetAfterMs());
-            }
-            lane.finish(batch.items(), next, null);
+            lane.spacedUntil = now + minIntervalMs;
+            lane.finish(batch.items(), reply.remaining() == 0D && reply.resetAfterMs() > 0L ? now + reply.resetAfterMs() : now, null);
             return;
         }
         if (reply.status() == 429) {
@@ -312,7 +319,8 @@ public final class WebhookDispatcher<T> implements AutoCloseable {
             if (++lane.attempts > maxRetries) {
                 warn("failed:" + lane.name, "Could not reach the '" + lane.name + "' Discord webhook after " + maxRetries
                         + " retries (" + reply.describe() + "); skipped " + batch.items().size() + " message(s).");
-                lane.finish(batch.items(), now + minIntervalMs, reply.failure());
+                lane.spacedUntil = now + minIntervalMs;
+                lane.finish(batch.items(), now, reply.failure());
                 return;
             }
             lane.notBefore = now + (firstRetryMs << Math.min(20, lane.attempts - 1));
@@ -320,7 +328,8 @@ public final class WebhookDispatcher<T> implements AutoCloseable {
         }
         warn("rejected:" + lane.name, "Discord rejected the '" + lane.name + "' webhook (" + reply.describe()
                 + "). Check its url and embed settings.");
-        lane.finish(batch.items(), now + minIntervalMs, reply.failure());
+        lane.spacedUntil = now + minIntervalMs;
+        lane.finish(batch.items(), now, reply.failure());
     }
 
     private void warn(String key, String message) {
@@ -414,6 +423,7 @@ public final class WebhookDispatcher<T> implements AutoCloseable {
         private int taken;
         volatile Batch<T> inFlight;
         long notBefore = Long.MIN_VALUE;
+        long spacedUntil = Long.MIN_VALUE;
         int attempts;
         int limited;
 

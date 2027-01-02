@@ -7,12 +7,14 @@ import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -31,6 +33,7 @@ public final class FileLog implements AutoCloseable {
     private final DateTimeFormatter lineTime;
     private final Clock clock;
     private final TaskQueue queue;
+    private final LogThrottle warnings = new LogThrottle(NixLib.logger(), Duration.ofMinutes(1));
     private BufferedWriter writer;
     private LocalDate openDay;
 
@@ -75,7 +78,7 @@ public final class FileLog implements AutoCloseable {
     private void write(LocalDateTime now, String line) {
         try {
             LocalDate day = now.toLocalDate();
-            if (writer == null || !day.equals(openDay)) {
+            if (writer == null || day.isAfter(openDay)) {
                 rotate(day);
             }
             writer.write('[');
@@ -87,7 +90,7 @@ public final class FileLog implements AutoCloseable {
                 writer.flush();
             }
         } catch (IOException e) {
-            NixLib.logger().warning("Could not write " + prefix + " log: " + e.getMessage());
+            warnings.warn("write", "Could not write " + prefix + " log: " + e.getMessage());
             closeWriter();
         }
     }
@@ -96,9 +99,10 @@ public final class FileLog implements AutoCloseable {
         LocalDate previous = openDay;
         closeWriter();
         Files.createDirectories(folder);
-        writer = Files.newBufferedWriter(file(day), StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        writer = new BufferedWriter(new OutputStreamWriter(
+                Files.newOutputStream(file(day), StandardOpenOption.CREATE, StandardOpenOption.APPEND), StandardCharsets.UTF_8));
         openDay = day;
-        if (compress && previous != null && !previous.equals(day)) {
+        if (compress && previous != null) {
             gzip(file(previous));
         }
         prune(day);
@@ -119,7 +123,7 @@ public final class FileLog implements AutoCloseable {
                 }
             }
         } catch (IOException e) {
-            NixLib.logger().warning("Could not prune " + prefix + " logs: " + e.getMessage());
+            warnings.warn("prune", "Could not prune " + prefix + " logs: " + e.getMessage());
         }
     }
 
@@ -136,16 +140,22 @@ public final class FileLog implements AutoCloseable {
         }
     }
 
-    private static void gzip(Path source) throws IOException {
-        if (!Files.exists(source)) {
+    private void gzip(Path source) {
+        Path target = source.resolveSibling(source.getFileName() + ".gz");
+        if (!Files.exists(source) || Files.exists(target)) {
             return;
         }
-        Path target = source.resolveSibling(source.getFileName() + ".gz");
-        try (InputStream in = Files.newInputStream(source);
-             OutputStream out = new GZIPOutputStream(Files.newOutputStream(target))) {
-            in.transferTo(out);
+        Path part = source.resolveSibling(source.getFileName() + ".gz.part");
+        try {
+            try (InputStream in = Files.newInputStream(source);
+                 OutputStream out = new GZIPOutputStream(Files.newOutputStream(part))) {
+                in.transferTo(out);
+            }
+            Files.move(part, target);
+            Files.delete(source);
+        } catch (IOException e) {
+            warnings.warn("compress", "Could not compress " + source.getFileName() + ": " + e.getMessage());
         }
-        Files.delete(source);
     }
 
     private Path file(LocalDate day) {
@@ -157,7 +167,7 @@ public final class FileLog implements AutoCloseable {
             try {
                 writer.flush();
             } catch (IOException e) {
-                NixLib.logger().warning("Could not flush " + prefix + " log: " + e.getMessage());
+                warnings.warn("flush", "Could not flush " + prefix + " log: " + e.getMessage());
             }
         }
     }
@@ -167,7 +177,7 @@ public final class FileLog implements AutoCloseable {
             try {
                 writer.close();
             } catch (IOException e) {
-                NixLib.logger().warning("Could not close " + prefix + " log: " + e.getMessage());
+                warnings.warn("close", "Could not close " + prefix + " log: " + e.getMessage());
             }
             writer = null;
             openDay = null;

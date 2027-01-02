@@ -1,6 +1,9 @@
 package dev.nixoly.nixlib.utils;
 
+import dev.nixoly.nixlib.NixLib;
+
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -15,6 +18,7 @@ public final class DiscordWebhook implements AutoCloseable {
     private static final int MAX_EMBEDS = 10;
     private static final int MAX_EMBED_TEXT = 6000;
     private static final int MAX_CONTENT = 2000;
+    private static final int MAX_USERNAME = 80;
     private static final int MAX_NAME = 256;
     private static final int MAX_DESCRIPTION = 4096;
     private static final int MAX_FIELD_VALUE = 1024;
@@ -39,6 +43,7 @@ public final class DiscordWebhook implements AutoCloseable {
                 .batching(batching)
                 .minInterval(builder.minInterval)
                 .timeouts(Duration.ofSeconds(5), Duration.ofSeconds(10))
+                .logger(NixLib.logger())
                 .build();
     }
 
@@ -195,8 +200,8 @@ public final class DiscordWebhook implements AutoCloseable {
             StringBuilder out = new StringBuilder(128).append('{');
             boolean comma = false;
             comma = jsonField(out, comma, "content", clip(content, MAX_CONTENT));
-            comma = jsonField(out, comma, "username", username != null ? username : defaultUsername);
-            comma = jsonField(out, comma, "avatar_url", avatarUrl != null ? avatarUrl : defaultAvatar);
+            comma = jsonField(out, comma, "username", clip(firstFilled(username, defaultUsername), MAX_USERNAME));
+            comma = jsonField(out, comma, "avatar_url", firstFilled(avatarUrl, defaultAvatar));
             if (!allowMentions) {
                 out.append(comma ? "," : "").append("\"allowed_mentions\":{\"parse\":[]}");
                 comma = true;
@@ -365,6 +370,10 @@ public final class DiscordWebhook implements AutoCloseable {
         return StringUtils.truncate(text, max, "...");
     }
 
+    private static String firstFilled(String own, String fallback) {
+        return !StringUtils.isBlank(own) ? own : !StringUtils.isBlank(fallback) ? fallback : null;
+    }
+
     private static String filled(String text, int max) {
         return text == null || text.isEmpty() ? BLANK : clip(text, max);
     }
@@ -385,9 +394,13 @@ public final class DiscordWebhook implements AutoCloseable {
 
         private Builder(String url) {
             if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
-                throw new IllegalArgumentException("webhook url must be http(s): " + url);
+                throw new IllegalArgumentException("webhook url must be http(s)");
             }
-            this.url = URI.create(url);
+            try {
+                this.url = new URI(url);
+            } catch (URISyntaxException e) {
+                throw new IllegalArgumentException("webhook url is not valid: " + e.getReason() + " at index " + e.getIndex());
+            }
         }
 
         public Builder username(String username) {

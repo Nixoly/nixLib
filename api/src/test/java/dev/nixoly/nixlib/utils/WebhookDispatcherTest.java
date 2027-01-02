@@ -7,6 +7,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -19,6 +21,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -33,6 +38,7 @@ class WebhookDispatcherTest {
 
     private final List<Call> calls = new CopyOnWriteArrayList<>();
     private final Queue<Canned> replies = new ArrayDeque<>();
+    private final List<String> warnings = new CopyOnWriteArrayList<>();
     private HttpServer server;
     private WebhookDispatcher<String> dispatcher;
 
@@ -169,6 +175,87 @@ class WebhookDispatcherTest {
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(3));
         assertThat(stuck).failsWithin(Duration.ofSeconds(2));
         assertThat(dispatcher.send("alerts", "late")).isCompletedExceptionally();
+    }
+
+    @Test
+    void badUrlIsReportedWithoutItsToken() {
+        dispatcher = WebhookDispatcher.<String>builder("test-webhook", name -> new WebhookDispatcher.Route<>(
+                name.equals("space") ? "https://discord.com/api/webhooks/1/s3cret " : "discord.com/api/webhooks/1/s3cret",
+                value -> DiscordWebhook.message().content(value))).logger(capture()).build();
+
+        for (String route : List.of("space", "scheme")) {
+            assertThatThrownBy(() -> dispatcher.send(route, "x").join()).hasStackTraceContaining("webhook url is not valid")
+                    .satisfies(error -> assertThat(error).hasStackTraceContaining("url").matches(e -> !trace(e).contains("s3cret")));
+        }
+        assertThat(warnings).hasSize(2).allMatch(line -> line.contains("webhook url is not valid") && !line.contains("s3cret"));
+    }
+
+    @Test
+    void errorInARendererDoesNotStopTheQueue() {
+        dispatcher = builder(Duration.ZERO, value -> {
+            if (value.equals("broken")) {
+                throw new NoClassDefFoundError("gone/after/a/reload");
+            }
+            return DiscordWebhook.message().content(value);
+        }).build();
+
+        CompletableFuture<Void> broken = dispatcher.send("alerts", "broken");
+        CompletableFuture<Void> fine = dispatcher.send("alerts", "fine");
+
+        assertThat(fine).succeedsWithin(Duration.ofSeconds(5));
+        assertThat(broken).isCompletedExceptionally();
+    }
+
+    @Test
+    void closingSendsTheRestWithoutTheInterval() {
+        dispatcher = builder(Duration.ofSeconds(30), value -> DiscordWebhook.message()
+                .embed(DiscordWebhook.embed().title(value))).build();
+        dispatcher.send("alerts", "first").join();
+        for (int i = 0; i < 25; i++) {
+            dispatcher.send("alerts", "e" + i);
+        }
+
+        assertThat(dispatcher.close(Duration.ofSeconds(5))).isTrue();
+        assertThat(calls).extracting(call -> call.body().split("\"title\"").length - 1).containsExactly(1, 10, 10, 5);
+    }
+
+    @Test
+    void messagesLeftOnCloseAreReported() {
+        replies.add(new Canned(429, "{\"retry_after\":60}"));
+        dispatcher = builder(Duration.ZERO, value -> DiscordWebhook.message().content(value)).logger(capture()).build();
+        dispatcher.send("alerts", "a");
+        await(1);
+        dispatcher.send("alerts", "b");
+
+        dispatcher.close(Duration.ofMillis(200));
+
+        assertThat(warnings).contains("2 Discord webhook message(s) were not sent before closing.");
+    }
+
+    private Logger capture() {
+        Logger logger = Logger.getAnonymousLogger();
+        logger.setUseParentHandlers(false);
+        logger.addHandler(new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                warnings.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        });
+        return logger;
+    }
+
+    private static String trace(Throwable error) {
+        StringWriter out = new StringWriter();
+        error.printStackTrace(new PrintWriter(out));
+        return out.toString();
     }
 
     private void open(Duration interval) {
