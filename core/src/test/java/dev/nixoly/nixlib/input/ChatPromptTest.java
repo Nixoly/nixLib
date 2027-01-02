@@ -86,15 +86,30 @@ class ChatPromptTest {
 
     @Test
     void cancelWordEndsPrompt() {
-        List<ChatPrompt.Reason> reasons = new ArrayList<>();
         AtomicReference<String> answer = new AtomicReference<>();
-        ChatPrompt.ask(player).cancelWords("iptal", "cancel").onCancel(reasons::add).then(answer::set);
+        for (String typed : List.of("IPTAL", "\u0130ptal", "\u0130PTAL", " iptal ", "Cancel")) {
+            List<ChatPrompt.Reason> reasons = new ArrayList<>();
+            ChatPrompt.ask(player).cancelWords("iptal", "cancel").onCancel(reasons::add).then(answer::set);
 
-        chat("IPTAL");
+            chat(typed);
+            server.getScheduler().performTicks(1);
+
+            assertThat(reasons).as(typed).containsExactly(ChatPrompt.Reason.CANCELLED);
+        }
+        assertThat(answer.get()).isNull();
+    }
+
+    @Test
+    void aPlayerWhoCameBackIsNotAskedForTheOldSession() {
+        List<ChatPrompt.Reason> reasons = new ArrayList<>();
+        player.disconnect();
+        server.addPlayer(new PlayerMock(server, player.getName(), player.getUniqueId()));
+
+        ChatPrompt.ask(player).onCancel(reasons::add).then(v -> {});
         server.getScheduler().performTicks(1);
 
-        assertThat(reasons).containsExactly(ChatPrompt.Reason.CANCELLED);
-        assertThat(answer.get()).isNull();
+        assertThat(reasons).containsExactly(ChatPrompt.Reason.QUIT);
+        assertThat(ChatPrompt.isWaiting(player.getUniqueId())).isFalse();
     }
 
     @Test
@@ -103,6 +118,17 @@ class ChatPromptTest {
         ChatPrompt.ask(player).onCancel(reasons::add).then(v -> {});
 
         player.disconnect();
+
+        assertThat(reasons).containsExactly(ChatPrompt.Reason.QUIT);
+        assertThat(ChatPrompt.isWaiting(player.getUniqueId())).isFalse();
+    }
+
+    @Test
+    void playerWhoLeftIsNotAsked() {
+        List<ChatPrompt.Reason> reasons = new ArrayList<>();
+        player.disconnect();
+
+        ChatPrompt.ask(player).onCancel(reasons::add).then(v -> {});
 
         assertThat(reasons).containsExactly(ChatPrompt.Reason.QUIT);
         assertThat(ChatPrompt.isWaiting(player.getUniqueId())).isFalse();

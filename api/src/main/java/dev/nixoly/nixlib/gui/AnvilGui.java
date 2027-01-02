@@ -88,7 +88,6 @@ public final class AnvilGui {
         }
         this.player = player;
         this.currentText = initialText;
-        this.confirmed = false;
 
         GuiNavigation.beginTransition(player.getUniqueId());
         InventoryView view;
@@ -97,6 +96,7 @@ public final class AnvilGui {
         } finally {
             GuiNavigation.endTransition(player.getUniqueId());
         }
+        this.confirmed = false;
         if (view == null || !(InventoryViews.topInventory(view) instanceof AnvilInventory anvil)) {
             return;
         }
@@ -144,7 +144,7 @@ public final class AnvilGui {
         }
     }
 
-    private void clearItems() {
+    void clearItems() {
         if (inventory == null) {
             return;
         }

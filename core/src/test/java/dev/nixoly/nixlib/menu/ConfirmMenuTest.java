@@ -7,6 +7,7 @@ import be.seeseemelk.mockbukkit.entity.PlayerMock;
 import dev.nixoly.nixlib.gui.ConfirmGui;
 import dev.nixoly.nixlib.gui.Gui;
 import dev.nixoly.nixlib.gui.GuiManager;
+import dev.nixoly.nixlib.gui.PaperInventoryServerMock;
 import org.bukkit.Material;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
@@ -30,7 +31,7 @@ class ConfirmMenuTest {
 
     @BeforeEach
     void setUp() {
-        server = MockBukkit.mock();
+        server = MockBukkit.mock(new PaperInventoryServerMock());
         MockPlugin plugin = MockBukkit.createMockPlugin("nixlib");
         GuiManager.register(plugin);
         actions = ActionRegistry.createDefault(plugin).register("note", (ctx, arg) -> log.add(arg));
@@ -45,7 +46,7 @@ class ConfirmMenuTest {
     @Test
     void buttonsRunTheirConfiguredActionsAndAnswerOnce() {
         Gui gui = open(Map.of("slots", List.of(0, 1), "material", "LIME_WOOL", "name", "%action%",
-                "actions", Map.of("all-click", List.of("[note] %action%", "[confirm]"))), true);
+                "actions", Map.of("all-click", List.of("[note] %action%", "[confirm]"))));
         click(gui, 1);
         click(gui, 0);
 
@@ -56,7 +57,7 @@ class ConfirmMenuTest {
 
     @Test
     void buttonsWithoutActionsAnswerDirectly() {
-        Gui gui = open(Map.of("slots", "0-2", "material", "LIME_WOOL"), true);
+        Gui gui = open(Map.of("slots", "0-2", "material", "LIME_WOOL"));
         click(gui, 2);
 
         assertThat(log).containsExactly("yes");
@@ -64,13 +65,23 @@ class ConfirmMenuTest {
 
     @Test
     void actionsWithoutATokenDoNotAnswer() {
-        Gui gui = open(Map.of("slots", List.of(0, 99), "material", "LIME_WOOL", "actions", List.of("[note] only")), false);
+        Gui gui = open(Map.of("slots", List.of(0, 99), "material", "LIME_WOOL", "actions", List.of("[note] only")));
         click(gui, 0);
 
-        assertThat(log).isEmpty();
+        assertThat(log).containsExactly("only");
     }
 
-    private Gui open(Map<String, Object> confirm, boolean validSlots) {
+    @Test
+    void buttonsWithoutSlotsUseTheUsualOnes() {
+        Gui gui = ConfirmMenu.from(Map.of("confirm", Map.of("material", "LIME_WOOL"), "cancel", Map.of("material", "RED_WOOL")),
+                actions, text -> text).onConfirm(player -> log.add("yes")).onDeny(player -> log.add("no")).closeOnAnswer(false).build();
+        click(gui, 11);
+
+        assertThat(gui.inventory().getItem(15).getType()).isEqualTo(Material.RED_WOOL);
+        assertThat(log).containsExactly("yes");
+    }
+
+    private Gui open(Map<String, Object> confirm) {
         Map<String, Object> config = Map.of(
                 "rows", 1,
                 "confirm", confirm,
@@ -80,7 +91,7 @@ class ConfirmMenuTest {
                 .onConfirm(player -> log.add("yes"))
                 .onDeny(player -> log.add("no"));
         Gui gui = builder.build();
-        assertThat(gui.inventory().getItem(0) != null).isEqualTo(validSlots);
+        assertThat(gui.inventory().getItem(0).getType()).isEqualTo(Material.LIME_WOOL);
         return gui;
     }
 

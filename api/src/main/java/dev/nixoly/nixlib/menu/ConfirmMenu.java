@@ -35,11 +35,11 @@ public final class ConfirmMenu {
             }
         }
         if (config.get("confirm") instanceof Map<?, ?> confirm) {
-            builder.yes(ConfigItem.build(ConfigMenu.itemSection(confirm), text), Slots.of(confirm, size));
+            builder.yes(ConfigItem.build(ConfigMenu.itemSection(confirm), text), slots(confirm, size, 10, 11, 12));
             builder.onYesClick(handler(confirm, actions, text));
         }
         if (config.get("cancel") instanceof Map<?, ?> cancel) {
-            builder.no(ConfigItem.build(ConfigMenu.itemSection(cancel), text), Slots.of(cancel, size));
+            builder.no(ConfigItem.build(ConfigMenu.itemSection(cancel), text), slots(cancel, size, 14, 15, 16));
             builder.onNoClick(handler(cancel, actions, text));
         }
         return builder;
@@ -48,6 +48,10 @@ public final class ConfirmMenu {
     private static Consumer<ClickContext> handler(Map<?, ?> section, ActionRegistry actions, UnaryOperator<String> text) {
         ClickActions parsed = ConfigMenu.actions(section);
         return parsed.isEmpty() ? null : parsed.toHandler(actions, text);
+    }
+
+    private static int[] slots(Map<?, ?> section, int size, int... usual) {
+        return ConfigMenu.first(section, "slots", "slot") == null ? usual : Slots.of(section, size);
     }
 
     private static int number(Object raw, int fallback) {

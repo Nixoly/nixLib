@@ -89,6 +89,23 @@ class RequirementsTest {
 
         assertThat(numeric.test(ActionContext.of(player, text -> text.replace("%balance%", "1,500").replace("%world%", "world")))).isTrue();
         assertThat(numeric.test(ActionContext.of(player, text -> text.replace("%balance%", "999").replace("%world%", "world")))).isFalse();
+
+        assertThat(holds("1.20.4 == 1.20.4")).isTrue();
+        assertThat(holds("1.20.4 != 1.20.4")).isFalse();
+        assertThat(holds("- == -")).isTrue();
+        assertThat(holds("1,000 == 1000.0")).isTrue();
+    }
+
+    private boolean holds(String comparison) {
+        return Requirements.parse(List.of("[compare] " + comparison), registry).test(ActionContext.of(player));
+    }
+
+    @Test
+    void checksOutsideTheRequirementsKeyFailAtLoadTime() {
+        Map<String, Object> free = Map.of("money", Map.of("type", "money", "amount", 500), "deny-actions", List.of("[record] no"));
+
+        assertThatThrownBy(() -> Requirements.parse(free, registry))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("'money' must be below 'requirements'");
     }
 
     @Test
@@ -97,6 +114,15 @@ class RequirementsTest {
                 .hasMessageContaining("unknown requirement type 'teleport'");
         assertThatThrownBy(() -> Requirements.parse(List.of("[expression] 1 +"), registry))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void unknownOperatorsFailAtLoadTime() {
+        Map<String, Object> level = Map.of("requirements", Map.of("level",
+                Map.of("type", "compare", "input", "5", "operator", "=>", "output", "3")));
+
+        assertThatThrownBy(() -> Requirements.parse(level, registry))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("=>");
     }
 
     private static Map<String, Object> ordered(Object... pairs) {

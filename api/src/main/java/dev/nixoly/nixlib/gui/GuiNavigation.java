@@ -70,8 +70,8 @@ public final class GuiNavigation {
         }
     }
 
-    static void beginDispatch(UUID playerId) {
-        DISPATCHING.add(playerId);
+    static boolean beginDispatch(UUID playerId) {
+        return DISPATCHING.add(playerId);
     }
 
     /** Ends a click dispatch and hands back the menu change it requested, if any. */

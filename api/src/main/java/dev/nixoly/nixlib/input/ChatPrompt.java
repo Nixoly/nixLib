@@ -18,7 +18,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -95,7 +94,7 @@ public final class ChatPrompt<T> {
 
     private void accept(Player player, String text) {
         String input = text.trim();
-        if (cancelWords.contains(input.toLowerCase(Locale.ROOT))) {
+        if (cancelWords.stream().anyMatch(input::equalsIgnoreCase)) {
             finish(Reason.CANCELLED);
             return;
         }
@@ -152,7 +151,7 @@ public final class ChatPrompt<T> {
 
     private static void dispatch(Player player, Runnable task) {
         if (NixLib.isBootstrapped() && player.isOnline()) {
-            NixLib.get().scheduler().runFor(player, task);
+            NixLib.get().scheduler().runFor(player, task, task);
         } else {
             task.run();
         }
@@ -257,7 +256,7 @@ public final class ChatPrompt<T> {
             Set<String> out = new HashSet<>();
             for (String word : words) {
                 if (word != null && !word.isBlank()) {
-                    out.add(word.trim().toLowerCase(Locale.ROOT));
+                    out.add(word.trim());
                 }
             }
             this.cancelWords = Set.copyOf(out);
@@ -272,6 +271,10 @@ public final class ChatPrompt<T> {
         public ChatPrompt<T> then(Consumer<? super T> onAnswer) {
             Objects.requireNonNull(onAnswer, "onAnswer");
             ChatPrompt<T> prompt = new ChatPrompt<>(this, onAnswer);
+            if (Bukkit.getPlayer(prompt.playerId) != player) {
+                prompt.finish(Reason.QUIT);
+                return prompt;
+            }
             ensureListening();
             ChatPrompt<?> previous = ACTIVE.put(prompt.playerId, prompt);
             if (previous != null) {

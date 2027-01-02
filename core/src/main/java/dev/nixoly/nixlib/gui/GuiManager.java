@@ -7,6 +7,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
@@ -14,6 +15,8 @@ import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.PrepareAnvilEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.server.PluginDisableEvent;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.plugin.Plugin;
 
 import java.util.Map;
@@ -55,7 +58,7 @@ public final class GuiManager implements Listener {
         HumanEntity who = event.getWhoClicked();
         AnvilGui anvil = AnvilGui.active(who.getUniqueId());
         if (anvil != null && anvil.matches(event.getInventory())) {
-            anvil.handleClick(event);
+            dispatch(who, () -> anvil.handleClick(event));
             return;
         }
         Gui gui = Gui.from(event.getInventory());
@@ -64,15 +67,7 @@ public final class GuiManager implements Listener {
             gui.cancelClick(event);
             return;
         }
-
-        UUID playerId = player.getUniqueId();
-        GuiNavigation.beginDispatch(playerId);
-        try {
-            gui.handleClick(event);
-        } finally {
-            Runnable deferred = GuiNavigation.endDispatch(playerId);
-            if (deferred != null) runNextTick(player, deferred);
-        }
+        dispatch(player, () -> gui.handleClick(event));
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = false)
@@ -97,7 +92,7 @@ public final class GuiManager implements Listener {
     @EventHandler
     public void onOpen(InventoryOpenEvent event) {
         Gui gui = Gui.from(event.getInventory());
-        if (gui != null) gui.handleOpen(event);
+        if (gui != null) dispatch(event.getPlayer(), () -> gui.handleOpen(event));
     }
 
     @EventHandler
@@ -106,13 +101,13 @@ public final class GuiManager implements Listener {
         AnvilGui anvil = AnvilGui.active(playerId);
         if (anvil != null && anvil.matches(event.getInventory())) {
             AnvilGui.remove(playerId);
-            anvil.handleClose(event);
+            dispatch(event.getPlayer(), () -> anvil.handleClose(event));
             return;
         }
         Gui gui = Gui.from(event.getInventory());
         if (gui == null) return;
         try {
-            gui.handleClose(event);
+            dispatch(event.getPlayer(), () -> gui.handleClose(event));
         } finally {
             afterClose(event, gui, playerId);
         }
@@ -132,12 +127,51 @@ public final class GuiManager implements Listener {
         runNextTick(player, player::updateInventory);
     }
 
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onDeath(PlayerDeathEvent event) {
+        Gui gui = Gui.from(InventoryViews.topInventory(event.getEntity()));
+        if (gui != null && !event.getKeepInventory()) gui.handleDeath(event.getEntity());
+    }
+
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         UUID playerId = event.getPlayer().getUniqueId();
         lastHandledClick.remove(playerId);
         GuiNavigation.clear(playerId);
         AnvilGui.remove(playerId);
+    }
+
+    @EventHandler
+    public void onDisable(PluginDisableEvent event) {
+        if (event.getPlugin() != plugin) return;
+        unregister();
+        for (Player player : plugin.getServer().getOnlinePlayers()) {
+            Inventory top = InventoryViews.topInventory(player);
+            Gui gui = Gui.from(top);
+            AnvilGui anvil = AnvilGui.active(player.getUniqueId());
+            if (gui != null && gui.returnsItems()) {
+                player.closeInventory();
+                gui.returnItems(player);
+            } else if (anvil != null && anvil.matches(top)) {
+                AnvilGui.remove(player.getUniqueId());
+                anvil.clearItems();
+                player.closeInventory();
+            }
+        }
+    }
+
+    private void dispatch(HumanEntity who, Runnable handler) {
+        UUID playerId = who.getUniqueId();
+        if (!GuiNavigation.beginDispatch(playerId)) {
+            handler.run();
+            return;
+        }
+        try {
+            handler.run();
+        } finally {
+            Runnable deferred = GuiNavigation.endDispatch(playerId);
+            if (deferred != null && who instanceof Player player) runNextTick(player, deferred);
+        }
     }
 
     // A double click always follows a regular click on the same slot, which already ran the handler.
@@ -156,7 +190,7 @@ public final class GuiManager implements Listener {
 
     private void runNextTick(Player player, Runnable task) {
         Runnable guarded = () -> {
-            if (player.isOnline()) task.run();
+            if (player.isOnline() && !player.isDead()) task.run();
         };
         if (NixLib.isBootstrapped()) {
             NixLib.get().scheduler().runForLater(player, guarded, 1L);

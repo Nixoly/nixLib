@@ -32,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class ConfigMenuTest {
 
@@ -256,6 +257,22 @@ class ConfigMenuTest {
                 slot, ClickType.LEFT, InventoryAction.PICKUP_ALL);
         server.getPluginManager().callEvent(event);
         server.getScheduler().performTicks(1);
+    }
+
+    @Test
+    void pageButtonOutsideTheMenuFailsAtLoadTime() {
+        Map<String, Object> warps = yaml("""
+                rows: 1
+                content:
+                  provider: warps
+                  slots: [0-2]
+                  item: {material: ENDER_PEARL}
+                  previous-page: {slot: 7, material: ARROW}
+                  next-page: {slot: 53, material: ARROW}
+                """);
+
+        assertThatThrownBy(() -> menus.register("warps", warps))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("slot 53");
     }
 
     @Test

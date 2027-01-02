@@ -129,7 +129,7 @@ public class Gui implements InventoryHolder {
     public Gui fill(ItemStack stack) {
         GuiItem filler = GuiItem.of(stack);
         for (int i = 0; i < items.length; i++) {
-            if (items[i] == null) setItem(i, filler);
+            if (items[i] == null && !editable.get(i)) setItem(i, filler);
         }
         return this;
     }
@@ -249,7 +249,8 @@ public class Gui implements InventoryHolder {
     }
 
     private void openNow(Player player) {
-        if (!player.isOnline() || InventoryViews.topInventory(player) == inventory) {
+        boolean leftOrCameBack = Bukkit.getPlayer(player.getUniqueId()) != player;
+        if (leftOrCameBack || InventoryViews.topInventory(player) == inventory) {
             return;
         }
         UUID playerId = player.getUniqueId();
@@ -302,16 +303,40 @@ public class Gui implements InventoryHolder {
     }
 
     void handleClose(InventoryCloseEvent event) {
-        if (closeHandler != null) closeHandler.accept(event);
-        if (returnEditableOnClose && event.getPlayer() instanceof Player player && inventory.getViewers().size() <= 1) {
-            List<ItemStack> left = editableContents();
-            for (int slot = editable.nextSetBit(0); slot >= 0; slot = editable.nextSetBit(slot + 1)) {
-                inventory.setItem(slot, null);
-            }
-            if (!left.isEmpty()) {
-                InventoryUtils.giveOrDrop(player, left);
+        try {
+            if (closeHandler != null) closeHandler.accept(event);
+        } finally {
+            if (returnEditableOnClose && event.getPlayer() instanceof Player player && inventory.getViewers().size() <= 1) {
+                returnItems(player);
             }
         }
+    }
+
+    void handleDeath(Player player) {
+        if (returnEditableOnClose && inventory.getViewers().size() <= 1) {
+            for (ItemStack item : takeEditableItems()) {
+                player.getWorld().dropItem(player.getLocation(), item);
+            }
+        }
+    }
+
+    boolean returnsItems() {
+        return returnEditableOnClose;
+    }
+
+    void returnItems(Player player) {
+        List<ItemStack> left = takeEditableItems();
+        if (!left.isEmpty()) {
+            InventoryUtils.giveOrDrop(player, left);
+        }
+    }
+
+    private List<ItemStack> takeEditableItems() {
+        List<ItemStack> left = editableContents();
+        for (int slot = editable.nextSetBit(0); slot >= 0; slot = editable.nextSetBit(slot + 1)) {
+            inventory.setItem(slot, null);
+        }
+        return left;
     }
 
     public boolean isViewing(HumanEntity entity) {

@@ -174,10 +174,14 @@ public final class ConfirmGui {
                 gui.setItem(slot, filler);
             }
             for (int slot : yesSlots) {
-                gui.setItem(slot, yes, confirm);
+                if (slot < gui.size()) {
+                    gui.setItem(slot, yes, confirm);
+                }
             }
             for (int slot : noSlots) {
-                gui.setItem(slot, no, deny);
+                if (slot < gui.size()) {
+                    gui.setItem(slot, no, deny);
+                }
             }
             if (question != null) {
                 gui.setItem(questionSlot, question);

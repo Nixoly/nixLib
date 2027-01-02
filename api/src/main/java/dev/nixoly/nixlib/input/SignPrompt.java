@@ -8,6 +8,7 @@ import dev.nixoly.nixlib.utils.ColorUtils;
 import dev.nixoly.nixlib.utils.ReflectionUtils;
 import dev.nixoly.nixlib.utils.TimeUtils;
 import net.kyori.adventure.text.Component;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
@@ -179,7 +180,7 @@ public final class SignPrompt {
                 task.cancel();
             }
             Runnable callback = () -> {
-                if (player.isOnline()) {
+                if (player.isOnline() && location.isWorldLoaded()) {
                     player.sendBlockChange(location, location.getBlock().getBlockData());
                 }
                 if (lines != null) {
@@ -189,7 +190,7 @@ public final class SignPrompt {
                 }
             };
             if (player.isOnline() && NixLib.isBootstrapped()) {
-                NixLib.get().scheduler().runFor(player, callback);
+                NixLib.get().scheduler().runFor(player, callback, callback);
             } else {
                 callback.run();
             }
@@ -246,6 +247,12 @@ public final class SignPrompt {
             if (!supported()) {
                 ChatPrompt.ask(player).message(chatFallbackMessage).timeout(timeout)
                         .onCancel(onCancel).then(text -> onAnswer.accept(List.of(text, "", "", "")));
+                return;
+            }
+            if (Bukkit.getPlayer(player.getUniqueId()) != player) {
+                if (onCancel != null) {
+                    onCancel.accept(ChatPrompt.Reason.QUIT);
+                }
                 return;
             }
             ensureListening();

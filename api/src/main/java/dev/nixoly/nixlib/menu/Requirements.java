@@ -35,6 +35,11 @@ public final class Requirements {
         if (!(raw instanceof Map<?, ?> section)) {
             throw new IllegalArgumentException("requirements must be a list or a section, got " + raw);
         }
+        section.forEach((key, value) -> {
+            if (value instanceof Map<?, ?> stray && stray.get("type") != null) {
+                throw new IllegalArgumentException("requirement '" + key + "' must be below 'requirements'");
+            }
+        });
         Object nested = section.get("requirements");
         List<Check> checks;
         if (nested instanceof Map<?, ?> named) {

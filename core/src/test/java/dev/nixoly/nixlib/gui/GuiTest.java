@@ -4,14 +4,25 @@ import be.seeseemelk.mockbukkit.MockBukkit;
 import be.seeseemelk.mockbukkit.MockPlugin;
 import be.seeseemelk.mockbukkit.ServerMock;
 import be.seeseemelk.mockbukkit.entity.PlayerMock;
+import be.seeseemelk.mockbukkit.inventory.AnvilInventoryMock;
 import net.kyori.adventure.text.Component;
+import org.bukkit.GameRule;
+import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.entity.Item;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.server.PluginDisableEvent;
+import org.bukkit.inventory.AnvilInventory;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -75,6 +86,19 @@ class GuiTest {
 
         assertThat(hits).hasValue(1);
         assertThat(evt.isCancelled()).isTrue();
+    }
+
+    @Test
+    void menuOfAPlayerWhoCameBackDoesNotOpenForTheOldSession() {
+        AtomicInteger opened = new AtomicInteger();
+        Gui gui = new Gui("Late", 1).onOpen(event -> opened.incrementAndGet());
+        PlayerMock before = server.addPlayer();
+        before.disconnect();
+        server.addPlayer(new PlayerMock(server, before.getName(), before.getUniqueId()));
+
+        gui.open(before);
+
+        assertThat(opened).hasValue(0);
     }
 
     @Test
@@ -316,6 +340,180 @@ class GuiTest {
     }
 
     @Test
+    void failingCloseHandlerStillGivesInputItemsBack() {
+        Gui gui = new Gui(Component.text("Input"), 1).editableSlots(4).returnEditableItemsOnClose(true);
+        gui.onClose(event -> {
+            throw new IllegalStateException("broken");
+        });
+        PlayerMock player = server.addPlayer();
+        gui.open(player);
+        gui.inventory().setItem(4, new ItemStack(Material.EMERALD, 3));
+
+        assertThatThrownBy(player::closeInventory).hasStackTraceContaining("broken");
+
+        assertThat(gui.inventory().getItem(4)).isNull();
+        assertThat(player.getInventory().contains(Material.EMERALD, 3)).isTrue();
+    }
+
+    @Test
+    void inputItemsDropWhereThePlayerDies() {
+        Gui gui = new Gui(Component.text("Input"), 1).editableSlots(4).returnEditableItemsOnClose(true);
+        PlayerMock player = server.addPlayer();
+        gui.open(player);
+        gui.inventory().setItem(4, new ItemStack(Material.EMERALD, 3));
+
+        player.setHealth(0);
+
+        assertThat(gui.inventory().getItem(4)).isNull();
+        assertThat(player.getWorld().getEntitiesByClass(Item.class)).singleElement()
+                .satisfies(drop -> assertThat(drop.getItemStack()).isEqualTo(new ItemStack(Material.EMERALD, 3)));
+    }
+
+    @Test
+    void inputItemsStayWithAPlayerWhoKeepsTheInventory() {
+        Gui gui = new Gui(Component.text("Input"), 1).editableSlots(4).returnEditableItemsOnClose(true);
+        PlayerMock player = server.addPlayer();
+        player.getWorld().setGameRule(GameRule.KEEP_INVENTORY, true);
+        server.getPluginManager().registerEvent(PlayerDeathEvent.class, new Listener() {
+        }, EventPriority.NORMAL, (listener, event) -> ((PlayerDeathEvent) event).setKeepInventory(true), plugin);
+        gui.open(player);
+        gui.inventory().setItem(4, new ItemStack(Material.EMERALD, 3));
+
+        player.setHealth(0);
+
+        assertThat(player.getInventory().contains(Material.EMERALD, 3)).isTrue();
+        assertThat(player.getWorld().getEntitiesByClass(Item.class)).isEmpty();
+    }
+
+    @Test
+    void fillLeavesEditableSlotsFree() {
+        Gui gui = new Gui(Component.text("Input"), 1).editableSlots(4).returnEditableItemsOnClose(true);
+        gui.fill(new ItemStack(Material.GRAY_STAINED_GLASS_PANE));
+
+        assertThat(gui.editableContents()).isEmpty();
+        assertThat(gui.inventory().getItem(3)).isNotNull();
+    }
+
+    @Test
+    void disablingThePluginGivesInputItemsBack() {
+        AtomicInteger closes = new AtomicInteger();
+        Gui gui = new Gui(Component.text("Input"), 1).editableSlots(4).returnEditableItemsOnClose(true);
+        gui.onClose(event -> closes.incrementAndGet());
+        PlayerMock player = server.addPlayer();
+        gui.open(player);
+        gui.inventory().setItem(4, new ItemStack(Material.EMERALD, 3));
+
+        server.getPluginManager().callEvent(new PluginDisableEvent(MockBukkit.createMockPlugin("other")));
+        assertThat(gui.isViewing(player)).isTrue();
+
+        server.getPluginManager().callEvent(new PluginDisableEvent(plugin));
+        assertThat(gui.isViewing(player)).isFalse();
+        assertThat(gui.editableContents()).isEmpty();
+        assertThat(player.getInventory().contains(Material.EMERALD, 3)).isTrue();
+        assertThat(closes).hasValue(0);
+    }
+
+    @Test
+    void disablingThePluginLeavesOtherMenusToIt() {
+        Gui gui = new Gui(Component.text("Menu"), 1).cancelByDefault(false);
+        PlayerMock player = server.addPlayer();
+        gui.open(player);
+        gui.inventory().setItem(4, new ItemStack(Material.EMERALD, 3));
+
+        server.getPluginManager().callEvent(new PluginDisableEvent(plugin));
+
+        assertThat(gui.isViewing(player)).isTrue();
+        assertThat(gui.inventory().getItem(4)).isEqualTo(new ItemStack(Material.EMERALD, 3));
+    }
+
+    @Test
+    void disablingThePluginTakesTheAnvilItemAway() {
+        PlayerMock player = anvilPlayer();
+        new AnvilGui().inputItem(new ItemStack(Material.DIAMOND)).open(player);
+        Inventory anvil = player.getOpenInventory().getTopInventory();
+        assertThat(anvil.getItem(0).getType()).isEqualTo(Material.DIAMOND);
+
+        server.getPluginManager().callEvent(new PluginDisableEvent(plugin));
+
+        assertThat(anvil.getItem(0)).isNull();
+        assertThat(anvil.getViewers()).isEmpty();
+    }
+
+    @Test
+    void closeHandlerCanOpenAnotherMenu() {
+        PlayerMock player = server.addPlayer();
+        Gui next = new Gui("Next", 1);
+        Gui gui = new Gui("First", 1);
+        gui.onClose(event -> next.open(player));
+        gui.open(player);
+
+        player.closeInventory();
+        assertThat(next.isViewing(player)).isFalse();
+        server.getScheduler().performOneTick();
+
+        assertThat(next.isViewing(player)).isTrue();
+    }
+
+    @Test
+    void openHandlerCanSwitchToAnotherMenu() {
+        PlayerMock player = server.addPlayer();
+        Gui next = new Gui("Next", 1);
+        Gui gui = new Gui("First", 1);
+        gui.onOpen(event -> next.open(player));
+
+        gui.open(player);
+        server.getScheduler().performOneTick();
+
+        assertThat(next.isViewing(player)).isTrue();
+        assertThat(gui.isViewing(player)).isFalse();
+        assertThat(player.getOpenInventory().getTopInventory()).isSameAs(next.inventory());
+    }
+
+    @Test
+    void menusDoNotReopenForADeadPlayer() {
+        PlayerMock player = server.addPlayer();
+        Gui next = new Gui("Next", 1);
+        Gui gui = new Gui("First", 1);
+        gui.onClose(event -> next.open(player));
+        gui.open(player);
+
+        player.setHealth(0);
+        server.getScheduler().performOneTick();
+
+        assertThat(next.isViewing(player)).isFalse();
+    }
+
+    @Test
+    void anvilClosedWithoutAnAnswerCanGoBack() {
+        PlayerMock player = anvilPlayer();
+        Gui previous = new Gui("Previous", 1);
+        new AnvilGui().onClose((who, text) -> previous.open(who)).open(player);
+
+        player.closeInventory();
+        server.getScheduler().performOneTick();
+
+        assertThat(previous.isViewing(player)).isTrue();
+    }
+
+    @Test
+    void askingAgainInTheSameAnvilIsNotAClose() {
+        PlayerMock player = anvilPlayer();
+        List<String> closes = new ArrayList<>();
+        Gui previous = new Gui("Previous", 1);
+        AnvilGui anvil = new AnvilGui();
+        anvil.onConfirm((who, text) -> anvil.open(who)).onClose((who, text) -> {
+            closes.add(text);
+            previous.open(who);
+        }).open(player);
+
+        click(player, 2, ClickType.LEFT);
+        server.getScheduler().performTicks(2);
+
+        assertThat(closes).isEmpty();
+        assertThat(player.getOpenInventory().getTopInventory()).isInstanceOf(AnvilInventory.class);
+    }
+
+    @Test
     void hopperMenusAreRecognised() {
         Gui gui = new Gui(Component.text("Hopper"), InventoryType.HOPPER);
 
@@ -342,6 +540,17 @@ class GuiTest {
         assertThat(paged.currentPage()).isZero();
         assertThat(paged.inventory().getItem(10).getType()).isEqualTo(Material.DIAMOND);
         assertThat(paged.inventory().getItem(11)).isNull();
+    }
+
+    private PlayerMock anvilPlayer() {
+        PlayerMock player = new PlayerMock(server, "Alex") {
+            @Override
+            public InventoryView openAnvil(Location location, boolean force) {
+                return openInventory(new AnvilInventoryMock(this));
+            }
+        };
+        server.addPlayer(player);
+        return player;
     }
 
     private InventoryClickEvent click(PlayerMock player, int slot, ClickType type) {

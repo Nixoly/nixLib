@@ -7,6 +7,7 @@ import org.bukkit.entity.Player;
 
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -15,6 +16,7 @@ public final class RequirementRegistry {
 
     private static final Pattern COMPARISON = Pattern.compile("(.+?)\\s+(==|!=|~=|>=|<=|>|<|contains|startswith|endswith|matches)\\s+(.*)",
             Pattern.CASE_INSENSITIVE);
+    private static final Set<String> OPERATORS = Set.of("==", "!=", "~=", ">=", "<=", ">", "<", "contains", "startswith", "endswith", "matches");
 
     private final Map<String, Function<RequirementSpec, Requirement>> types = new ConcurrentHashMap<>();
 
@@ -165,6 +167,9 @@ public final class RequirementRegistry {
             right = matcher.group(3);
         }
         String op = operator.trim().toLowerCase(Locale.ROOT);
+        if (!OPERATORS.contains(op)) {
+            throw new IllegalArgumentException("unknown operator " + operator);
+        }
         Pattern regex = op.equals("matches") ? Pattern.compile(right) : null;
         return ctx -> {
             String a = ctx.apply(left).trim();
@@ -191,15 +196,14 @@ public final class RequirementRegistry {
                         case ">" -> x > y;
                         case "<" -> x < y;
                         case ">=" -> x >= y;
-                        case "<=" -> x <= y;
-                        default -> throw new IllegalArgumentException("unknown operator " + operator);
+                        default -> x <= y;
                     };
             }
         };
     }
 
     private static boolean numeric(String a, String b) {
-        return looksNumeric(a) && looksNumeric(b);
+        return looksNumeric(a) && looksNumeric(b) && !Double.isNaN(number(a)) && !Double.isNaN(number(b));
     }
 
     private static boolean looksNumeric(String text) {

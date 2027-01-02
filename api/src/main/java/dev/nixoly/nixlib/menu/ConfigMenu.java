@@ -167,10 +167,16 @@ public final class ConfigMenu {
             }
             Map<String, Object> previous = section.get("previous-page") instanceof Map<?, ?> p ? itemSection(p) : null;
             Map<String, Object> next = section.get("next-page") instanceof Map<?, ?> n ? itemSection(n) : null;
-            int previousSlot = previous == null ? -1 : integer(previous.get("slot"), -1);
-            int nextSlot = next == null ? -1 : integer(next.get("slot"), -1);
             return new Content(String.valueOf(provider), Slots.parse(section.get("slots"), size), itemSection(item), ConfigMenu.actions(item),
-                    previousSlot, previous, nextSlot, next);
+                    buttonSlot(previous, size), previous, buttonSlot(next, size), next);
+        }
+
+        private static int buttonSlot(Map<String, Object> button, int size) {
+            int slot = button == null ? -1 : integer(button.get("slot"), -1);
+            if (slot >= size) {
+                throw new IllegalArgumentException("slot " + slot + " is outside the menu (size " + size + ")");
+            }
+            return slot;
         }
 
         void reserve(boolean[] taken) {
