@@ -3,15 +3,16 @@ package dev.nixoly.nixlib.world;
 import dev.nixoly.nixlib.events.Events;
 import dev.nixoly.nixlib.events.Subscription;
 import org.bukkit.Location;
-import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -30,7 +31,7 @@ public final class RegionWatcher<T> implements AutoCloseable {
     private final List<BiConsumer<Player, T>> enter = new ArrayList<>(2);
     private final List<BiConsumer<Player, T>> leave = new ArrayList<>(2);
     private final List<BiPredicate<Player, T>> gates = new ArrayList<>(1);
-    private final List<Subscription> subscriptions = new ArrayList<>(4);
+    private final List<Subscription> subscriptions = new ArrayList<>(7);
 
     private RegionWatcher(RegionIndex<T> index) {
         this.index = index;
@@ -59,23 +60,26 @@ public final class RegionWatcher<T> implements AutoCloseable {
         if (!subscriptions.isEmpty()) {
             return this;
         }
-        subscriptions.add(Events.listen(PlayerMoveEvent.class).priority(EventPriority.HIGH).ignoreCancelled()
-                .handler(event -> {
-                    if (!move(event.getPlayer(), event.getFrom(), event.getTo())) {
-                        event.setCancelled(true);
-                    }
-                }));
-        subscriptions.add(Events.listen(PlayerTeleportEvent.class).priority(EventPriority.HIGH).ignoreCancelled()
-                .handler(event -> {
-                    if (!move(event.getPlayer(), event.getFrom(), event.getTo())) {
-                        event.setCancelled(true);
-                    }
-                }));
+        follow(PlayerMoveEvent.class);
+        follow(PlayerTeleportEvent.class);
         subscriptions.add(Events.listen(PlayerJoinEvent.class).priority(EventPriority.MONITOR)
-                .handler(event -> move(event.getPlayer(), null, event.getPlayer().getLocation())));
+                .handler(event -> refresh(event.getPlayer())));
+        subscriptions.add(Events.listen(PlayerRespawnEvent.class).priority(EventPriority.MONITOR)
+                .handler(event -> move(event.getPlayer(), null, event.getRespawnLocation())));
         subscriptions.add(Events.listen(PlayerQuitEvent.class).priority(EventPriority.MONITOR)
                 .handler(event -> leaveAll(event.getPlayer())));
         return this;
+    }
+
+    private <E extends PlayerMoveEvent> void follow(Class<E> type) {
+        subscriptions.add(Events.listen(type).priority(EventPriority.HIGH).ignoreCancelled()
+                .handler(event -> {
+                    if (!mayMove(event.getPlayer(), event.getFrom(), event.getTo())) {
+                        event.setCancelled(true);
+                    }
+                }));
+        subscriptions.add(Events.listen(type).priority(EventPriority.MONITOR).ignoreCancelled()
+                .handler(event -> moved(event.getPlayer(), event.getFrom(), event.getTo())));
     }
 
     @Override
@@ -102,70 +106,108 @@ public final class RegionWatcher<T> implements AutoCloseable {
         move(player, null, player.getLocation());
     }
 
-    @SuppressWarnings("unchecked")
     boolean move(Player player, Location from, Location to) {
-        if (to == null) {
-            return true;
+        if (!mayMove(player, from, to)) {
+            return false;
         }
-        World world = to.getWorld();
-        if (world == null) {
-            return true;
-        }
-        int x = to.getBlockX();
-        int y = to.getBlockY();
-        int z = to.getBlockZ();
-        if (from != null && from.getWorld() == world && from.getBlockX() == x && from.getBlockY() == y && from.getBlockZ() == z) {
+        moved(player, from, to);
+        return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private boolean mayMove(Player player, Location from, Location to) {
+        if (gates.isEmpty() || sameBlock(from, to)) {
             return true;
         }
         State state = states.computeIfAbsent(player.getUniqueId(), id -> new State());
-        List<Object> scratch = state.scratch;
-        scratch.clear();
-        index.forEach(world.getName(), x, y, z, (Consumer<T>) (Consumer<?>) state.collect);
         Object[] before = state.inside;
-        if (same(before, scratch)) {
-            return true;
-        }
-        if (!gates.isEmpty()) {
-            for (Object value : scratch) {
-                if (!contains(before, value)) {
-                    for (BiPredicate<Player, T> gate : gates) {
-                        if (!gate.test(player, (T) value)) {
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
-        Object[] after = scratch.isEmpty() ? NONE : scratch.toArray();
-        state.inside = after;
-        for (Object value : before) {
-            if (!contains(after, value)) {
-                for (BiConsumer<Player, T> handler : leave) {
-                    handler.accept(player, (T) value);
-                }
-            }
-        }
-        for (Object value : after) {
+        for (Object value : regionsAt(to, state)) {
             if (!contains(before, value)) {
-                for (BiConsumer<Player, T> handler : enter) {
-                    handler.accept(player, (T) value);
+                for (BiPredicate<Player, T> gate : gates) {
+                    if (!gate.test(player, (T) value)) {
+                        return false;
+                    }
                 }
             }
         }
         return true;
     }
 
-    @SuppressWarnings("unchecked")
-    void leaveAll(Player player) {
-        State state = states.remove(player.getUniqueId());
+    private void moved(Player player, Location from, Location to) {
+        if (sameBlock(from, to)) {
+            return;
+        }
+        State state = states.computeIfAbsent(player.getUniqueId(), id -> new State());
+        if (state.quitting) {
+            return;
+        }
+        int move = ++state.moves;
+        Object[] before = state.told;
+        Object[] after = regionsAt(to, state);
+        if (before == after) {
+            return;
+        }
+        state.inside = after;
+        for (Object value : before) {
+            if (!contains(after, value)) {
+                state.told = without(state.told, value);
+                if (!tell(leave, player, value, state, move)) {
+                    return;
+                }
+            }
+        }
+        for (Object value : after) {
+            if (!contains(before, value)) {
+                state.told = with(state.told, value);
+                if (!tell(enter, player, value, state, move)) {
+                    return;
+                }
+            }
+        }
+        state.told = after;
+    }
+
+    private void leaveAll(Player player) {
+        State state = states.get(player.getUniqueId());
         if (state == null) {
             return;
         }
-        for (Object value : state.inside) {
-            for (BiConsumer<Player, T> handler : leave) {
-                handler.accept(player, (T) value);
+        state.quitting = true;
+        state.inside = NONE;
+        try {
+            for (Object value : state.told) {
+                tell(leave, player, value, state, state.moves);
+            }
+        } finally {
+            states.remove(player.getUniqueId());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private boolean tell(List<BiConsumer<Player, T>> handlers, Player player, Object value, State state, int move) {
+        for (BiConsumer<Player, T> handler : handlers) {
+            handler.accept(player, (T) value);
+            if (state.moves != move) {
+                return false;
             }
         }
+        return true;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Object[] regionsAt(Location at, State state) {
+        List<Object> scratch = state.scratch;
+        scratch.clear();
+        index.forEach(at, (Consumer<T>) (Consumer<?>) state.collect);
+        return same(state.inside, scratch) ? state.inside : scratch.toArray();
+    }
+
+    private static boolean sameBlock(Location from, Location to) {
+        if (to == null || to.getWorld() == null) {
+            return true;
+        }
+        return from != null && from.getWorld() == to.getWorld() && from.getBlockX() == to.getBlockX()
+                && from.getBlockY() == to.getBlockY() && from.getBlockZ() == to.getBlockZ();
     }
 
     private static boolean same(Object[] before, List<Object> now) {
@@ -189,9 +231,26 @@ public final class RegionWatcher<T> implements AutoCloseable {
         return false;
     }
 
+    private static Object[] with(Object[] values, Object added) {
+        Object[] next = Arrays.copyOf(values, values.length + 1);
+        next[values.length] = added;
+        return next;
+    }
+
+    private static Object[] without(Object[] values, Object gone) {
+        return Arrays.stream(values).filter(value -> !value.equals(gone)).toArray();
+    }
+
     private static final class State {
         final List<Object> scratch = new ArrayList<>(4);
-        final Consumer<Object> collect = scratch::add;
-        Object[] inside = NONE;
+        final Consumer<Object> collect = value -> {
+            if (!scratch.contains(value)) {
+                scratch.add(value);
+            }
+        };
+        volatile Object[] inside = NONE;
+        Object[] told = NONE;
+        int moves;
+        boolean quitting;
     }
 }

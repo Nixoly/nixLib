@@ -2,13 +2,16 @@ package dev.nixoly.nixlib.world;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 class RegionIndexTest {
 
@@ -93,6 +96,52 @@ class RegionIndexTest {
         index.clear();
         assertThat(index.size()).isZero();
         assertThat(index.first("w", 55, 5, 55)).isNull();
+    }
+
+    @Test
+    void addingRegionsOneByOneStaysFast() {
+        RegionIndex<Integer> index = new RegionIndex<>();
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            for (int i = 0; i < 400; i++) {
+                int x = (i % 20) * 400;
+                int z = (i / 20) * 400;
+                index.add(Cuboid.of("world", x, 0, z, x + 319, 100, z + 319), i);
+            }
+        });
+
+        assertThat(index.size()).isEqualTo(400);
+        assertThat(index.first("world", 19 * 400 + 319, 50, 19 * 400)).isEqualTo(399);
+    }
+
+    @Test
+    void addingOneByOneFindsTheSameAsAddingAll() {
+        Random random = new Random(7);
+        Map<String, Cuboid> areas = new LinkedHashMap<>();
+        RegionIndex<String> single = new RegionIndex<>();
+        for (int i = 0; i < 300; i++) {
+            int x = random.nextInt(1_000) - 500;
+            int z = random.nextInt(1_000) - 500;
+            int size = i % 50 == 0 ? 2_000 : random.nextInt(120);
+            Cuboid area = Cuboid.of(i % 3 == 0 ? "nether" : "world", x, 0, z, x + size, 50, z + size);
+            areas.put("region" + i, area);
+            single.add(area, "region" + i);
+        }
+        RegionIndex<String> bulk = new RegionIndex<>();
+        bulk.addAll(areas);
+
+        for (int i = 0; i < 20_000; i++) {
+            String world = i % 2 == 0 ? "nether" : "world";
+            int x = random.nextInt(1_400) - 700;
+            int z = random.nextInt(1_400) - 700;
+            assertThat(atAll(single, world, x, 10, z)).isEqualTo(atAll(bulk, world, x, 10, z));
+            assertThat(single.first(world, x, 10, z)).isEqualTo(bulk.first(world, x, 10, z));
+        }
+        Cuboid everything = Cuboid.of("world", -5_000, 0, -5_000, 5_000, 50, 5_000);
+        assertThat(single.intersecting(everything)).isEqualTo(bulk.intersecting(everything)).hasSize(200);
+
+        assertThat(single.remove("region50")).isTrue();
+        assertThat(bulk.remove("region50")).isTrue();
+        assertThat(atAll(single, "world", 0, 10, 0)).isEqualTo(atAll(bulk, "world", 0, 10, 0)).doesNotContain("region50");
     }
 
     @Test

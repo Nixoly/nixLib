@@ -8,18 +8,22 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
+import org.bukkit.block.PistonMoveReaction;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockBurnEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockFadeEvent;
 import org.bukkit.event.block.BlockFromToEvent;
+import org.bukkit.event.block.BlockMultiPlaceEvent;
 import org.bukkit.event.block.BlockPistonExtendEvent;
 import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityChangeBlockEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.world.ChunkUnloadEvent;
+import org.bukkit.event.world.WorldUnloadEvent;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 
@@ -60,27 +64,35 @@ public final class PlacedBlocks implements AutoCloseable {
             return this;
         }
         subscriptions.add(Events.listen(BlockPlaceEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
-                .handler(event -> mark(event.getBlockPlaced())));
+                .handler(event -> {
+                    if (event instanceof BlockMultiPlaceEvent multi) {
+                        multi.getReplacedBlockStates().forEach(state -> mark(state.getBlock()));
+                    } else if (!event.getBlockReplacedState().getType().isSolid()) {
+                        mark(event.getBlockPlaced());
+                    }
+                }));
         subscriptions.add(Events.listen(BlockBreakEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
                 .handler(event -> unmark(event.getBlock())));
         subscriptions.add(Events.listen(BlockBurnEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
                 .handler(event -> unmark(event.getBlock())));
         subscriptions.add(Events.listen(BlockFadeEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
-                .handler(event -> unmark(event.getBlock())));
+                .handler(event -> change(event.getBlock(), event.getNewState().getType())));
         subscriptions.add(Events.listen(BlockFromToEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
                 .handler(event -> unmark(event.getToBlock())));
         subscriptions.add(Events.listen(EntityChangeBlockEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
-                .handler(event -> unmark(event.getBlock())));
+                .handler(event -> change(event.getBlock(), event.getTo())));
         subscriptions.add(Events.listen(EntityExplodeEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
-                .handler(event -> unmarkAll(event.blockList())));
+                .handler(event -> explode(event, event.blockList())));
         subscriptions.add(Events.listen(BlockExplodeEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
-                .handler(event -> unmarkAll(event.blockList())));
+                .handler(event -> explode(event, event.blockList())));
         subscriptions.add(Events.listen(BlockPistonExtendEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
                 .handler(event -> shift(event.getBlocks(), event.getDirection())));
         subscriptions.add(Events.listen(BlockPistonRetractEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
                 .handler(event -> shift(event.getBlocks(), event.getDirection())));
         subscriptions.add(Events.listen(ChunkUnloadEvent.class).priority(EventPriority.MONITOR)
                 .handler(event -> loaded.remove(ChunkId.of(event.getChunk()))));
+        subscriptions.add(Events.listen(WorldUnloadEvent.class).priority(EventPriority.MONITOR).ignoreCancelled()
+                .handler(event -> loaded.keySet().removeIf(id -> id.world().equals(event.getWorld().getUID()))));
         return this;
     }
 
@@ -119,6 +131,27 @@ public final class PlacedBlocks implements AutoCloseable {
     public void unmark(Block block) {
         if (isPlaced(block)) {
             unmarkIn(block.getChunk(), List.of(block));
+        }
+    }
+
+    private void change(Block block, Material next) {
+        if (next.isAir() || next == Material.WATER) {
+            unmark(block);
+        }
+    }
+
+    private void explode(Event explosion, List<Block> blocks) {
+        if (destroysBlocks(explosion)) {
+            unmarkAll(blocks);
+        }
+    }
+
+    private static boolean destroysBlocks(Event explosion) {
+        try {
+            Object result = explosion.getClass().getMethod("getExplosionResult").invoke(explosion);
+            return !result.toString().equals("TRIGGER_BLOCK");
+        } catch (ReflectiveOperationException olderServer) {
+            return true;
         }
     }
 
@@ -164,7 +197,9 @@ public final class PlacedBlocks implements AutoCloseable {
         }
         unmarkAll(moved);
         for (Block block : moved) {
-            markRaw(block.getRelative(direction));
+            if (block.getPistonMoveReaction() != PistonMoveReaction.BREAK) {
+                markRaw(block.getRelative(direction));
+            }
         }
     }
 

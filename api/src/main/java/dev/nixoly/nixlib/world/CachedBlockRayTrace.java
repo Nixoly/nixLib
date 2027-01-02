@@ -7,6 +7,7 @@ import org.bukkit.block.Block;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.util.RayTraceResult;
+import dev.nixoly.nixlib.scheduler.ScheduledTask;
 import dev.nixoly.nixlib.scheduler.Scheduler;
 import org.jetbrains.annotations.NotNull;
 
@@ -61,7 +62,7 @@ public final class CachedBlockRayTrace {
         if (!pending.compareAndSet(false, true)) {
             return;
         }
-        scheduler.runFor(entity, () -> {
+        ScheduledTask refresh = scheduler.runFor(entity, () -> {
             try {
                 if (entity.isValid() && entity instanceof LivingEntity validLiving
                         && needsProbe(CACHE.get(uuid), validLiving.getEyeLocation(), System.nanoTime())) {
@@ -70,7 +71,10 @@ public final class CachedBlockRayTrace {
             } finally {
                 pending.set(false);
             }
-        });
+        }, () -> pending.set(false));
+        if (refresh == ScheduledTask.CANCELLED) {
+            pending.set(false);
+        }
     }
 
     public static void clear(@NotNull UUID uuid) {
