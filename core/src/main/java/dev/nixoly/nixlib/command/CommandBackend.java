@@ -15,9 +15,16 @@ interface CommandBackend {
         public boolean unregister(String label) {
             return false;
         }
+
+        @Override
+        public boolean isEmpty() {
+            return true;
+        }
     };
 
     boolean register(Plugin plugin, CommandMap map, NixCommand command);
 
     boolean unregister(String label);
+
+    boolean isEmpty();
 }

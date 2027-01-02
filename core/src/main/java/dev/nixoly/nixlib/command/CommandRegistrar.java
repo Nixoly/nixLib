@@ -1,5 +1,6 @@
 package dev.nixoly.nixlib.command;
 
+import dev.nixoly.nixlib.scheduler.SchedulerProvider;
 import dev.nixoly.nixlib.utils.ReflectionUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
@@ -20,6 +21,7 @@ import java.util.WeakHashMap;
 public final class CommandRegistrar {
 
     private static final Map<Plugin, CommandBackend> PAPER = new WeakHashMap<>();
+    private static boolean outdated;
 
     private CommandRegistrar() {
     }
@@ -32,14 +34,14 @@ public final class CommandRegistrar {
             return false;
         }
         CommandBackend paper = PAPER.computeIfAbsent(plugin, CommandRegistrar::paperCommands);
-        // syncCommands resends the command tree to every online player, so do it once per register.
         removeExisting(map, plugin, spec.label(), spec.aliases(), paper.unregister(spec.label()));
         boolean primary = paper.register(plugin, map, new NixCommand(spec));
         if (!primary) {
             plugin.getLogger().info("/" + spec.label() + " was already taken; it is also reachable as /"
                     + fallbackPrefix(plugin) + ":" + spec.label() + ".");
         }
-        syncCommands();
+        outdated = true;
+        resend(plugin);
         return true;
     }
 
@@ -51,8 +53,35 @@ public final class CommandRegistrar {
         CommandMap map = commandMap(plugin);
         CommandBackend paper = PAPER.get(plugin);
         boolean brigadier = paper != null && paper.unregister(label);
-        if (map != null && removeExisting(map, plugin, label, aliases, brigadier)) {
+        outdated |= map != null && removeExisting(map, plugin, label, aliases, brigadier);
+        if (outdated && (plugin.isEnabled() || paper == null || paper.isEmpty())) {
+            resend(plugin);
+        }
+    }
+
+    private static void resend(Plugin plugin) {
+        if (plugin.isEnabled()) {
+            try {
+                SchedulerProvider.create(plugin).runGlobal(CommandRegistrar::resendNow);
+                return;
+            } catch (UnsupportedOperationException foliaModuleMissing) {
+            }
+        }
+        resendNow();
+    }
+
+    private static synchronized void resendNow() {
+        if (outdated && !stopping()) {
+            outdated = false;
             syncCommands();
+        }
+    }
+
+    private static boolean stopping() {
+        try {
+            return Bukkit.isStopping();
+        } catch (NoSuchMethodError | RuntimeException unsupported) {
+            return false;
         }
     }
 

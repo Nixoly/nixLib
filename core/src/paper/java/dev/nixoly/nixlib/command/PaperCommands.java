@@ -34,6 +34,11 @@ final class PaperCommands implements CommandBackend {
         return labels.remove(label);
     }
 
+    @Override
+    public boolean isEmpty() {
+        return labels.isEmpty();
+    }
+
     private void publish(Plugin plugin, CommandMap map, Commands registrar) {
         labels.publish(plugin, map, (command, aliases) -> registrar.register(
                 new BrigadierTree<>(command, CommandSourceStack::getSender, Word::new).build(),

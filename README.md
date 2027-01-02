@@ -659,9 +659,10 @@ number red while the player types and hides what they have no permission for. Yo
 and tab completion stay the same. Older servers, Spigot and commands registered later use the command
 map. Override `ArgumentType.syntax()` to tell the client more about your own types.
 
-A command works right after `register`. When two plugins want the same label or alias, the first one
-keeps it and the other stays reachable as `/plugin:label`. Call `CommandRegistrar.unregister(this, spec)`
-in `onDisable` if your plugin can be unloaded while the server runs.
+A command works right after `register`, and players who are online get it in tab completion a tick
+later. When two plugins want the same label or alias, the first one keeps it and the other stays
+reachable as `/plugin:label`. Call `CommandRegistrar.unregister(this, spec)` in `onDisable` if your
+plugin can be unloaded while the server runs.
 
 ## Chat prompts
 

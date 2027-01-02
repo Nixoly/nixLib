@@ -50,6 +50,10 @@ final class BrigadierLabels {
         return published.values().removeIf(command -> command == gone);
     }
 
+    synchronized boolean isEmpty() {
+        return live.isEmpty();
+    }
+
     synchronized void publish(Plugin plugin, CommandMap map, BiConsumer<NixCommand, List<String>> registrar) {
         Map<String, Command> known = map.getKnownCommands();
         String prefix = CommandRegistrar.fallbackPrefix(plugin);
