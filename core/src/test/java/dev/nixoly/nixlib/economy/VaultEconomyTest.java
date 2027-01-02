@@ -26,12 +26,10 @@ class VaultEconomyTest {
     @BeforeEach
     void setUp() {
         server = MockBukkit.mock();
-        VaultEconomy.reset();
     }
 
     @AfterEach
     void tearDown() {
-        VaultEconomy.reset();
         MockBukkit.unmock();
     }
 
@@ -50,7 +48,7 @@ class VaultEconomyTest {
     @Test
     void usesTheRegisteredProvider() {
         MockPlugin vault = MockBukkit.createMockPlugin("Vault");
-        server.getServicesManager().register(Economy.class, fakeEconomy(), vault, ServicePriority.Normal);
+        server.getServicesManager().register(Economy.class, fakeEconomy("Fake"), vault, ServicePriority.Normal);
         PlayerMock player = server.addPlayer();
 
         assertThat(VaultEconomy.isAvailable()).isTrue();
@@ -64,12 +62,35 @@ class VaultEconomyTest {
         assertThat(VaultEconomy.format(40)).isEqualTo("$40.0");
     }
 
-    private static Economy fakeEconomy() {
+    @Test
+    void aBetterProviderThatRegistersLaterTakesOver() {
+        MockPlugin vault = MockBukkit.createMockPlugin("Vault");
+        server.getServicesManager().register(Economy.class, fakeEconomy("First"), vault, ServicePriority.Normal);
+        assertThat(VaultEconomy.providerName()).isEqualTo("First");
+
+        server.getServicesManager().register(Economy.class, fakeEconomy("Better"), vault, ServicePriority.Highest);
+        assertThat(VaultEconomy.providerName()).isEqualTo("Better");
+
+        server.getServicesManager().unregisterAll(vault);
+        assertThat(VaultEconomy.isAvailable()).isFalse();
+    }
+
+    @Test
+    void refusesInfiniteDeposits() {
+        MockPlugin vault = MockBukkit.createMockPlugin("Vault");
+        server.getServicesManager().register(Economy.class, fakeEconomy("Fake"), vault, ServicePriority.Normal);
+        PlayerMock player = server.addPlayer();
+
+        assertThat(VaultEconomy.deposit(player, Double.POSITIVE_INFINITY)).isFalse();
+        assertThat(VaultEconomy.balance(player)).isZero();
+    }
+
+    private static Economy fakeEconomy(String name) {
         Map<UUID, Double> balances = new HashMap<>();
         return (Economy) Proxy.newProxyInstance(Economy.class.getClassLoader(), new Class<?>[]{Economy.class}, (proxy, method, args) -> {
             switch (method.getName()) {
                 case "getName":
-                    return "Fake";
+                    return name;
                 case "isEnabled":
                     return true;
                 case "format":

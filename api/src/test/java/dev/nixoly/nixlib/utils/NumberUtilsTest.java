@@ -19,6 +19,16 @@ class NumberUtilsTest {
     }
 
     @Test
+    void parsesOnlyFiniteDecimals() {
+        assertThat(NumberUtils.tryDouble(" 2.5 ")).contains(2.5);
+        assertThat(NumberUtils.tryDouble("-1e3")).contains(-1000.0);
+        for (String text : new String[]{"NaN", "Infinity", "-Infinity", "1e400", "oops", ""}) {
+            assertThat(NumberUtils.tryDouble(text)).as(text).isEmpty();
+        }
+        assertThat(NumberUtils.tryDouble(null)).isEmpty();
+    }
+
+    @Test
     void clampBounds() {
         assertThat(NumberUtils.clamp(50, 0, 10)).isEqualTo(10);
         assertThat(NumberUtils.clamp(-3, 0, 10)).isZero();

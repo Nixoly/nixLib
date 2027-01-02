@@ -47,7 +47,7 @@ public final class VaultEconomy {
     }
 
     public static boolean deposit(OfflinePlayer player, double amount) {
-        if (amount < 0.0D || Double.isNaN(amount)) {
+        if (amount < 0.0D || !Double.isFinite(amount)) {
             return false;
         }
         Economy economy = economy();
@@ -57,10 +57,6 @@ public final class VaultEconomy {
     public static String format(double amount) {
         Economy economy = economy();
         return economy == null ? String.format(Locale.ROOT, "%.2f", amount) : economy.format(amount);
-    }
-
-    static void reset() {
-        Hook.cached = null;
     }
 
     private static Economy economy() {
@@ -76,17 +72,9 @@ public final class VaultEconomy {
 
     private static final class Hook {
 
-        static volatile Economy cached;
-
         static Economy economy() {
-            Economy current = cached;
-            if (current != null && current.isEnabled()) {
-                return current;
-            }
             RegisteredServiceProvider<Economy> registration = Bukkit.getServicesManager().getRegistration(Economy.class);
-            current = registration == null ? null : registration.getProvider();
-            cached = current;
-            return current;
+            return registration == null ? null : registration.getProvider();
         }
     }
 }

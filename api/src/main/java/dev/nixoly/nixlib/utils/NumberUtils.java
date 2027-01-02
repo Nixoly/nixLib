@@ -29,8 +29,10 @@ public final class NumberUtils {
 
     public static Optional<Double> tryDouble(String s) {
         if (s == null) return Optional.empty();
-        try { return Optional.of(Double.parseDouble(s.trim())); }
-        catch (NumberFormatException e) { return Optional.empty(); }
+        try {
+            double value = Double.parseDouble(s.trim());
+            return Double.isFinite(value) ? Optional.of(value) : Optional.empty();
+        } catch (NumberFormatException e) { return Optional.empty(); }
     }
 
     public static int clamp(int value, int min, int max) {
