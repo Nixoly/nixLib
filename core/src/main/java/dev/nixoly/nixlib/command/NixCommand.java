@@ -9,6 +9,7 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.command.Command;
+import org.bukkit.command.CommandException;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
@@ -16,9 +17,11 @@ import org.jetbrains.annotations.NotNull;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 
@@ -29,7 +32,8 @@ public final class NixCommand extends Command {
     private final Map<String, Long> confirmations = new ConcurrentHashMap<>();
 
     public NixCommand(@NotNull CommandSpec spec) {
-        super(spec.label(), spec.description(), "/" + spec.label(), spec.aliases());
+        super(spec.label(), spec.description(), "/" + spec.label(),
+                spec.aliases().stream().map(alias -> alias.toLowerCase(Locale.ROOT)).toList());
         this.spec = spec;
         String permission = spec.permission();
         if (permission != null && !permission.isBlank()) {
@@ -43,6 +47,14 @@ public final class NixCommand extends Command {
 
     @Override
     public boolean execute(@NotNull CommandSender sender, @NotNull String label, @NotNull String[] args) {
+        try {
+            return run(sender, label, args);
+        } catch (Throwable e) {
+            throw new CommandException("Unhandled exception executing /" + label, e);
+        }
+    }
+
+    private boolean run(CommandSender sender, String label, String[] args) {
         CommandContext context = new CommandContext(sender, label, args);
 
         if (!allowed(sender, spec.permission())) {
@@ -64,23 +76,15 @@ public final class NixCommand extends Command {
             return true;
         }
 
-        if (args.length == 0) {
-            if (spec.rootAction() != null) {
-                if (guard(context, "", spec.cooldown(), spec.confirm())) {
-                    spec.rootAction().run(context);
-                }
-            } else if (spec.help()) {
-                help(context, label, "1");
-            }
-            return true;
-        }
-
         if (sub == null) {
-            CommandAction fallback = spec.fallback() != null ? spec.fallback() : spec.rootAction();
-            if (fallback != null) {
-                fallback.run(context);
-            } else if (spec.help()) {
-                help(context, label, "1");
+            if (args.length > 0 && spec.fallback() != null) {
+                spec.fallback().run(context);
+            } else if (spec.rootAction() == null) {
+                if (spec.help()) {
+                    help(context, label, "1");
+                }
+            } else if (guard(context, "", spec.cooldown(), spec.confirm())) {
+                spec.rootAction().run(context);
             }
             return true;
         }
@@ -108,6 +112,14 @@ public final class NixCommand extends Command {
     @Override
     public @NotNull List<String> tabComplete(@NotNull CommandSender sender, @NotNull String alias,
                                              @NotNull String[] args) {
+        try {
+            return complete(sender, alias, args);
+        } catch (Throwable e) {
+            throw new CommandException("Unhandled exception completing /" + alias, e);
+        }
+    }
+
+    private List<String> complete(CommandSender sender, String alias, String[] args) {
         if (args.length == 0 || !allowed(sender, spec.permission())) {
             return new ArrayList<>();
         }
@@ -236,8 +248,9 @@ public final class NixCommand extends Command {
 
     private static void addMatching(List<String> out, List<String> options, String typed) {
         String prefix = typed.toLowerCase(Locale.ROOT);
+        Set<String> seen = new HashSet<>(out);
         for (String option : options) {
-            if (option != null && option.toLowerCase(Locale.ROOT).startsWith(prefix) && !out.contains(option)) {
+            if (option != null && option.toLowerCase(Locale.ROOT).startsWith(prefix) && seen.add(option)) {
                 out.add(option);
             }
         }
@@ -315,7 +328,7 @@ public final class NixCommand extends Command {
                 .hoverEvent(HoverEvent.showText(Component.text(usage)));
     }
 
-    private boolean allowed(@NotNull CommandSender sender, String permission) {
+    static boolean allowed(@NotNull CommandSender sender, String permission) {
         return permission == null || permission.isBlank() || sender.hasPermission(permission);
     }
 

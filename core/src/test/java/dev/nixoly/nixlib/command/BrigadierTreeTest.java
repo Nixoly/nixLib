@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -94,7 +95,18 @@ class BrigadierTreeTest {
         dispatcher.execute("eco nope  x", steve);
 
         assertThat(steve.nextMessage()).contains("Missing argument <target>");
-        assertThat(calls).containsExactly("unknown [nope, , x]");
+        assertThat(calls).containsExactly("unknown [nope, x]");
+    }
+
+    @Test
+    void extraSpacesAreNotArguments() throws Exception {
+        register(economy());
+
+        dispatcher.execute("eco give  Steve   25 ", steve);
+
+        assertThat(calls).containsExactly("Steve 25 none");
+        assertThat(suggest("eco give Steve 25 ")).isEmpty();
+        assertThat(suggest("eco give ")).containsExactly("Steve");
     }
 
     @Test
@@ -107,6 +119,74 @@ class BrigadierTreeTest {
         dispatcher.execute("b secret", steve);
 
         assertThat(calls).containsExactly("denied");
+    }
+
+    @Test
+    void restrictedNamesAreOnlySuggestedToThoseWhoMayUseThem() throws Exception {
+        register(CommandSpec.builder("a").sub(CommandSpec.sub("secret").permission("eco.secret")));
+        register(CommandSpec.builder("b").permission("eco.use").onPermissionDenied(ctx -> {}).sub(CommandSpec.sub("list")));
+
+        assertThat(suggest("a ")).isEmpty();
+        assertThat(suggest("b ")).isEmpty();
+
+        steve.setOp(true);
+
+        assertThat(suggest("a ")).containsExactly("secret");
+        assertThat(suggest("b ")).containsExactly("list");
+    }
+
+    @Test
+    void theCopyPaperMakesForAnAliasIsNotSuggestedEither() throws Exception {
+        register(CommandSpec.builder("b").permission("eco.use").onPermissionDenied(ctx -> calls.add("denied")));
+        CommandNode<CommandSender> command = dispatcher.getRoot().getChild("b");
+        dispatcher.register(LiteralArgumentBuilder.<CommandSender>literal("alias")
+                .requires(command.getRequirement()).executes(command.getCommand()));
+
+        assertThat(new PaperDispatcher().getCompletionSuggestions("alias")).isFalse();
+        dispatcher.execute("alias", steve);
+        assertThat(calls).containsExactly("denied");
+
+        steve.setOp(true);
+
+        assertThat(new PaperDispatcher().getCompletionSuggestions("alias")).isTrue();
+    }
+
+    private final class PaperDispatcher {
+
+        private boolean getCompletionSuggestions(String label) {
+            return dispatcher.getRoot().getChild(label).canUse(steve);
+        }
+    }
+
+    @Test
+    void restrictedCommandsStayOutOfTheClientTreeButStillAnswer() throws Exception {
+        register(CommandSpec.builder("b").permission("eco.use").onPermissionDenied(ctx -> calls.add("denied"))
+                .sub(CommandSpec.sub("list")).sub(CommandSpec.sub("secret").permission("eco.secret")));
+
+        assertThat(inClientTree("b")).isFalse();
+        assertThat(inClientTree("b", "list")).isFalse();
+        dispatcher.execute("b", steve);
+        dispatcher.execute("b secret", steve);
+        assertThat(calls).containsExactly("denied", "denied");
+
+        steve.addAttachment(MockBukkit.createMockPlugin(), "eco.use", true);
+
+        assertThat(inClientTree("b")).isTrue();
+        assertThat(inClientTree("b", "list")).isTrue();
+        assertThat(inClientTree("b", "secret")).isFalse();
+    }
+
+    @Test
+    void aliasesOfASubCommandWorkWithoutBeingOffered() throws Exception {
+        register(CommandSpec.builder("menu").sub(CommandSpec.sub("hide").aliases(List.of("gizle"))
+                .arg("amount", Args.choice(List.of("one", "two"))).action(ctx -> calls.add("hide " + ctx.get("amount")))));
+
+        dispatcher.execute("menu gizle two", steve);
+
+        assertThat(calls).containsExactly("hide two");
+        assertThat(suggest("menu ")).containsExactly("hide");
+        assertThat(suggest("menu gizle ")).containsExactly("one", "two");
+        assertThat(dispatcher.findNode(List.of("menu", "gizle"))).isNull();
     }
 
     private CommandSpec.Builder economy() {
@@ -124,8 +204,18 @@ class BrigadierTreeTest {
     }
 
     private void register(CommandSpec.Builder spec) {
-        dispatcher.getRoot().addChild(new BrigadierTree<CommandSender>(new NixCommand(spec.build()), Function.identity(),
-                Word::new).build());
+        dispatcher.getRoot().addChild(copy(new BrigadierTree<CommandSender>(new NixCommand(spec.build()), Function.identity(),
+                Word::new).build()));
+    }
+
+    private boolean inClientTree(String... path) {
+        return CompletableFuture.supplyAsync(() -> dispatcher.findNode(List.of(path)).canUse(steve)).join();
+    }
+
+    private static CommandNode<CommandSender> copy(CommandNode<CommandSender> node) {
+        CommandNode<CommandSender> copy = node.createBuilder().build();
+        node.getChildren().forEach(child -> copy.addChild(copy(child)));
+        return copy;
     }
 
     private record Word(ArgumentType<?> shownAs) implements ArgumentType<String> {

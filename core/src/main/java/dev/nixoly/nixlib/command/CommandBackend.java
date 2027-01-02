@@ -1,13 +1,14 @@
 package dev.nixoly.nixlib.command;
 
+import org.bukkit.command.CommandMap;
 import org.bukkit.plugin.Plugin;
 
 interface CommandBackend {
 
     CommandBackend NONE = new CommandBackend() {
         @Override
-        public boolean register(Plugin plugin, NixCommand command) {
-            return false;
+        public boolean register(Plugin plugin, CommandMap map, NixCommand command) {
+            return map.register(CommandRegistrar.fallbackPrefix(plugin), command);
         }
 
         @Override
@@ -16,7 +17,7 @@ interface CommandBackend {
         }
     };
 
-    boolean register(Plugin plugin, NixCommand command);
+    boolean register(Plugin plugin, CommandMap map, NixCommand command);
 
     boolean unregister(String label);
 }

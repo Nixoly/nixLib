@@ -74,6 +74,37 @@ class CommandGuardTest {
     }
 
     @Test
+    void anExtraWordDoesNotAvoidTheRootCooldownOrConfirmation() {
+        AtomicInteger heals = new AtomicInteger();
+        NixCommand heal = new NixCommand(CommandSpec.builder("heal").onRoot(ctx -> heals.incrementAndGet())
+                .cooldown(Duration.ofMinutes(5)).build());
+        heal.execute(player, "heal", new String[]{"me"});
+        heal.execute(player, "heal", new String[]{"again"});
+        heal.execute(player, "heal", new String[0]);
+        assertThat(heals).hasValue(1);
+
+        AtomicInteger resets = new AtomicInteger();
+        NixCommand reset = new NixCommand(CommandSpec.builder("reset").onRoot(ctx -> resets.incrementAndGet())
+                .confirm(Duration.ofSeconds(10)).build());
+        reset.execute(player, "reset", new String[]{"now"});
+        assertThat(resets).hasValue(0);
+        reset.execute(player, "reset", new String[]{"now"});
+        assertThat(resets).hasValue(1);
+    }
+
+    @Test
+    void unknownWordsReachTheirHandlerWithoutCooldown() {
+        AtomicInteger unknown = new AtomicInteger();
+        NixCommand command = new NixCommand(CommandSpec.builder("heal").onRoot(ctx -> { })
+                .onUnknown(ctx -> unknown.incrementAndGet()).cooldown(Duration.ofMinutes(5)).build());
+        command.execute(player, "heal", new String[]{"what"});
+        command.execute(player, "heal", new String[]{"what"});
+
+        assertThat(unknown).hasValue(2);
+        assertThat(messages()).isEmpty();
+    }
+
+    @Test
     void autoHelpListsWhatTheSenderMayUse() {
         NixCommand command = new NixCommand(CommandSpec.builder("shop")
                 .description("Open the shop")

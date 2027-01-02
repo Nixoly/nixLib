@@ -25,20 +25,16 @@ public final class CommandRegistrar {
     }
 
     public static synchronized boolean register(@NotNull Plugin plugin, @NotNull CommandSpec spec) {
-        CommandBackend paper = PAPER.computeIfAbsent(plugin, CommandRegistrar::paperCommands);
-        if (paper.register(plugin, new NixCommand(spec))) {
-            return true;
-        }
         CommandMap map = commandMap(plugin);
         if (map == null) {
             plugin.getLogger().warning("Could not resolve the server command map; /" + spec.label()
                     + " was not registered.");
             return false;
         }
+        CommandBackend paper = PAPER.computeIfAbsent(plugin, CommandRegistrar::paperCommands);
         // syncCommands resends the command tree to every online player, so do it once per register.
         removeExisting(map, plugin, spec.label(), spec.aliases(), paper.unregister(spec.label()));
-        NixCommand command = new NixCommand(spec);
-        boolean primary = map.register(fallbackPrefix(plugin), command);
+        boolean primary = paper.register(plugin, map, new NixCommand(spec));
         if (!primary) {
             plugin.getLogger().info("/" + spec.label() + " was already taken; it is also reachable as /"
                     + fallbackPrefix(plugin) + ":" + spec.label() + ".");
@@ -111,7 +107,7 @@ public final class CommandRegistrar {
         }
     }
 
-    private static String fallbackPrefix(@NotNull Plugin plugin) {
+    static String fallbackPrefix(@NotNull Plugin plugin) {
         return plugin.getName().toLowerCase(Locale.ROOT);
     }
 

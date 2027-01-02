@@ -9,16 +9,24 @@ import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import com.mojang.brigadier.tree.LiteralCommandNode;
+import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 final class BrigadierTree<S> {
 
     private static final String REST = "args";
+    private static final StackWalker STACK = StackWalker.getInstance();
+    private static final int FRAMES_TO_THE_DISPATCHER = 8;
 
     private final NixCommand command;
     private final Function<S, CommandSender> senders;
@@ -32,7 +40,7 @@ final class BrigadierTree<S> {
         this.wordShownAs = wordShownAs;
         this.suggestions = (context, builder) -> {
             String input = ownInput(context);
-            String[] words = words(input, -1);
+            String[] words = input.substring(input.indexOf(' ') + 1).split(" ", -1);
             var last = builder.createOffset(builder.getInput().lastIndexOf(' ') + 1);
             for (String option : command.tabComplete(senders.apply(context.getSource()), label(input), words)) {
                 last.suggest(option);
@@ -43,13 +51,12 @@ final class BrigadierTree<S> {
 
     LiteralCommandNode<S> build() {
         CommandSpec spec = command.spec();
-        LiteralArgumentBuilder<S> root = literal(spec.label().toLowerCase(Locale.ROOT), spec.permission());
+        LiteralArgumentBuilder<S> root = literal(spec.label().toLowerCase(Locale.ROOT),
+                spec.permissionDenied() != null, spec.permission());
         for (CommandSpec.Sub sub : spec.subs()) {
-            for (String name : sub.names()) {
-                LiteralArgumentBuilder<S> node = literal(name, sub.permission());
-                arguments(node, sub.arguments(), !sub.argSuggestions().isEmpty() || sub.arguments().isEmpty());
-                root.then(node);
-            }
+            LiteralArgumentBuilder<S> node = literal(sub.primary(), true, spec.permission(), sub.permission());
+            arguments(node, sub.arguments(), !sub.argSuggestions().isEmpty() || sub.arguments().isEmpty());
+            root.then(node);
         }
         boolean mixed = !spec.subs().isEmpty() || spec.help();
         arguments(root, mixed ? List.of() : spec.rootArguments(), mixed || spec.rootArguments().isEmpty());
@@ -100,17 +107,24 @@ final class BrigadierTree<S> {
                 .executes(this::run);
     }
 
-    private LiteralArgumentBuilder<S> literal(String name, String permission) {
-        LiteralArgumentBuilder<S> node = LiteralArgumentBuilder.<S>literal(name).executes(this::run);
-        if (permission != null && !permission.isBlank() && command.spec().permissionDenied() == null) {
-            node.requires(source -> senders.apply(source).hasPermission(permission));
-        }
-        return node;
+    private LiteralArgumentBuilder<S> literal(String name, boolean answersDenied, String... permissions) {
+        Predicate<S> permitted = source -> Arrays.stream(permissions)
+                .allMatch(permission -> NixCommand.allowed(senders.apply(source), permission));
+        return new RestrictedLiteral<>(name, permitted)
+                .requires(source -> permitted.test(source) || answersDenied && !listingNames())
+                .executes(this::run);
+    }
+
+    private static boolean listingNames() {
+        boolean buildingClientTree = !Bukkit.isPrimaryThread();
+        return buildingClientTree || STACK.walk(frames -> frames.limit(FRAMES_TO_THE_DISPATCHER)
+                .anyMatch(frame -> frame.getMethodName().equals("getCompletionSuggestions")));
     }
 
     private int run(CommandContext<S> context) {
         String input = ownInput(context);
-        command.execute(senders.apply(context.getSource()), label(input), words(input, 0));
+        String[] words = input.split(" +");
+        command.execute(senders.apply(context.getSource()), label(input), Arrays.copyOfRange(words, 1, words.length));
         return com.mojang.brigadier.Command.SINGLE_SUCCESS;
     }
 
@@ -124,8 +138,32 @@ final class BrigadierTree<S> {
         return label.startsWith("/") ? label.substring(1) : label;
     }
 
-    private static String[] words(String input, int limit) {
-        int start = input.indexOf(' ');
-        return start < 0 || start == input.length() - 1 && limit == 0 ? new String[0] : input.substring(start + 1).split(" ", limit);
+    private static final class RestrictedLiteral<S> extends LiteralArgumentBuilder<S> {
+
+        private final Predicate<S> permitted;
+
+        private RestrictedLiteral(String name, Predicate<S> permitted) {
+            super(name);
+            this.permitted = permitted;
+        }
+
+        @Override
+        public LiteralCommandNode<S> build() {
+            LiteralCommandNode<S> node = new LiteralCommandNode<>(getLiteral(), getCommand(), getRequirement(),
+                    getRedirect(), getRedirectModifier(), isFork()) {
+
+                @Override
+                public CompletableFuture<Suggestions> listSuggestions(CommandContext<S> context, SuggestionsBuilder builder) {
+                    return permitted.test(context.getSource()) ? super.listSuggestions(context, builder) : Suggestions.empty();
+                }
+
+                @Override
+                public LiteralArgumentBuilder<S> createBuilder() {
+                    return new RestrictedLiteral<>(getLiteral(), permitted).requires(getRequirement()).executes(getCommand());
+                }
+            };
+            getArguments().forEach(node::addChild);
+            return node;
+        }
     }
 }
