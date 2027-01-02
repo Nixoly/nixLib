@@ -2,7 +2,11 @@ package dev.nixoly.nixlib.utils;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.minimessage.Context;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.minimessage.tag.PreProcess;
+import net.kyori.adventure.text.minimessage.tag.Tag;
+import net.kyori.adventure.text.minimessage.tag.resolver.ArgumentQueue;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -65,7 +69,7 @@ public final class ColorUtils {
 
     public static Component translate(String input, TagResolver... resolvers) {
         if (input == null || input.isEmpty()) return Component.empty();
-        return MINI.deserialize(LegacyText.toMiniMessage(input), resolvers);
+        return MINI.deserialize(LegacyText.template(input), new SectionValues(TagResolver.resolver(resolvers)));
     }
 
     public static List<Component> parseAll(List<String> lines) {
@@ -94,7 +98,7 @@ public final class ColorUtils {
 
     public static String stripColor(String input) {
         if (input == null) return null;
-        if (input.indexOf('&') < 0 && LegacyText.handles(input)) return input;
+        if (input.indexOf('&') < 0 && input.indexOf('\u00a7') < 0 && LegacyText.handles(input)) return input;
         return PLAIN.serialize(translate(input));
     }
 
@@ -102,5 +106,21 @@ public final class ColorUtils {
         if (component == null) return "";
         if (component instanceof TextComponent text && text.children().isEmpty()) return text.content();
         return PLAIN.serialize(component);
+    }
+
+    private record SectionValues(TagResolver resolver) implements TagResolver {
+
+        @Override
+        public Tag resolve(String name, ArgumentQueue arguments, Context context) {
+            Tag tag = resolver.resolve(name, arguments, context);
+            return tag instanceof PreProcess parsed && parsed.value().indexOf('\u00a7') >= 0
+                    ? Tag.preProcessParsed(LegacyText.sectionsToMiniMessage(parsed.value()))
+                    : tag;
+        }
+
+        @Override
+        public boolean has(String name) {
+            return resolver.has(name);
+        }
     }
 }

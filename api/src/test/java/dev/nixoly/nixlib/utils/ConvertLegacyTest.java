@@ -15,7 +15,8 @@ class ConvertLegacyTest {
 
     private static final String[] PIECES = {"&a", "&C", "&l", "&r", "&R", "&#FF8800", "&#ff88", "&#zz8800", "&x&1&2&3&4&5&6",
             "&X&f&F&8&8&0&0", "&x&1&2", "&", "&&", "&z", "x", " ", "Kills: 12", "\u011f\u00fc\u015f", "<bold>", "<", ">", "\\", "\u00a7a",
-            "#", "&#", "&x", "ab12cd", "$1"};
+            "#", "&#", "&x", "ab12cd", "$1", "\u00a7C", "\u00a7l", "\u00a7R", "\u00a7#FF8800", "\u00a7#ff88", "\u00a7", "\u00a7z", "\u00a7x",
+            "\u00a7x\u00a71\u00a72\u00a73\u00a74\u00a75\u00a76", "\u00a7X\u00a7f&F\u00a78&8\u00a70&0"};
     private static final String[] NAMES = {"black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold",
             "gray", "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white"};
 
@@ -40,9 +41,7 @@ class ConvertLegacyTest {
     void stripColorLeavesOnlyTheText() {
         PlainTextComponentSerializer plain = PlainTextComponentSerializer.plainText();
         forRandomLines(input -> {
-            if (input.indexOf('\u00a7') < 0) {
-                assertThat(ColorUtils.stripColor(input)).as(input).isEqualTo(plain.serialize(ColorUtils.translate(input)));
-            }
+            assertThat(ColorUtils.stripColor(input)).as(input).isEqualTo(plain.serialize(ColorUtils.translate(input)));
             assertThat(ColorUtils.stripColor(ColorUtils.parse(input))).as(input).isEqualTo(plain.serialize(ColorUtils.parse(input)));
         });
     }
@@ -59,13 +58,15 @@ class ConvertLegacyTest {
     }
 
     private static String stepByStep(String input) {
-        String text = input.replaceAll("(?i)&x&([0-9a-f])&([0-9a-f])&([0-9a-f])&([0-9a-f])&([0-9a-f])&([0-9a-f])", "<#$1$2$3$4$5$6>")
-                .replaceAll("&#([A-Fa-f0-9]{6})", "<#$1>");
+        String text = input.replaceAll("(?i)S x S([0-9a-f]) S([0-9a-f]) S([0-9a-f]) S([0-9a-f]) S([0-9a-f]) S([0-9a-f])".replace(" ", "")
+                        .replace("S", "[&\u00a7]"), "<#$1$2$3$4$5$6>")
+                .replaceAll("[&\u00a7]#([A-Fa-f0-9]{6})", "<#$1>");
         for (int i = 0; i < NAMES.length; i++) {
             String code = Integer.toHexString(i);
-            text = text.replace("&" + code, "<" + NAMES[i] + ">").replace("&" + code.toUpperCase(Locale.ROOT), "<" + NAMES[i] + ">");
+            text = text.replaceAll("[&\u00a7][" + code + code.toUpperCase(Locale.ROOT) + "]", "<" + NAMES[i] + ">");
         }
-        return text.replaceAll("&[kK]", "<obfuscated>").replaceAll("&[lL]", "<bold>").replaceAll("&[mM]", "<strikethrough>")
-                .replaceAll("&[nN]", "<underlined>").replaceAll("&[oO]", "<italic>").replaceAll("&[rR]", "<reset>");
+        return text.replaceAll("[&\u00a7][kK]", "<obfuscated>").replaceAll("[&\u00a7][lL]", "<bold>")
+                .replaceAll("[&\u00a7][mM]", "<strikethrough>").replaceAll("[&\u00a7][nN]", "<underlined>")
+                .replaceAll("[&\u00a7][oO]", "<italic>").replaceAll("[&\u00a7][rR]", "<reset>");
     }
 }
