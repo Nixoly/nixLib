@@ -137,6 +137,21 @@ class DisplayTest {
         assertThat(Hud.tracked()).isZero();
     }
 
+    @Test
+    void shutdownTakesEverythingOffTheScreen() {
+        PlayerMock player = server.addPlayer();
+        Sidebar sidebar = Sidebar.show(player, Component.text("Stats"));
+        BossBar bar = BossBar.bossBar(Component.text("a"), 1F, BossBar.Color.BLUE, BossBar.Overlay.PROGRESS);
+        Hud.bossBar(player, bar, Duration.ofMinutes(1), false);
+
+        NixLib.shutdown();
+
+        assertThat(player.getBossBars()).isEmpty();
+        assertThat(Hud.tracked()).isZero();
+        assertThat(player.getScoreboard()).isSameAs(server.getScoreboardManager().getMainScoreboard());
+        assertThat(sidebar.isDisplayed()).isFalse();
+    }
+
     private static final class CountingPlayer extends PlayerMock {
 
         final List<Component> actionBars = new ArrayList<>();

@@ -27,6 +27,7 @@ public final class Hud {
 
     private static final Map<UUID, State> STATES = new ConcurrentHashMap<>();
     private static final Object TICKER_LOCK = new Object();
+    private static NixLib owner;
     private static ScheduledTask ticker;
     private static long tick;
 
@@ -163,7 +164,12 @@ public final class Hud {
             if (ticker != null && !ticker.isCancelled()) {
                 return;
             }
-            ticker = NixLib.get().scheduler().runGlobalTimer(Hud::tickAll, PERIOD_TICKS, PERIOD_TICKS);
+            NixLib lib = NixLib.get();
+            if (owner != lib) {
+                owner = lib;
+                lib.onShutdown(() -> STATES.keySet().forEach(Hud::clear));
+            }
+            ticker = lib.scheduler().runGlobalTimer(Hud::tickAll, PERIOD_TICKS, PERIOD_TICKS);
         }
     }
 

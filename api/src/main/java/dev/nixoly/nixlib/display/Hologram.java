@@ -82,8 +82,8 @@ public final class Hologram implements AutoCloseable {
         line(index, HologramLine.text(ColorUtils.translate(text)));
     }
 
-    public void line(int index, HologramLine line) {
-        List<HologramLine> next = new ArrayList<>(lines());
+    public synchronized void line(int index, HologramLine line) {
+        List<HologramLine> next = new ArrayList<>(lines);
         next.set(index, line);
         lines(next);
     }

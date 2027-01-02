@@ -10,6 +10,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -21,11 +22,14 @@ import java.util.function.ToDoubleFunction;
 
 public final class SharedBossBar implements AutoCloseable {
 
+    private static final Set<SharedBossBar> ALL = ConcurrentHashMap.newKeySet();
+    private static NixLib owner;
+
     private final Function<Player, Component> text;
     private final ToDoubleFunction<Player> progress;
     private final Predicate<Player> filter;
     private final long refreshTicks;
-    private final Map<UUID, BossBar> shown = new ConcurrentHashMap<>();
+    private final Map<UUID, Shown> shown = new ConcurrentHashMap<>();
     private volatile BossBar.Color color;
     private volatile BossBar.Overlay overlay;
     private volatile boolean closed;
@@ -67,60 +71,84 @@ public final class SharedBossBar implements AutoCloseable {
         }
         shown.keySet().removeIf(id -> Bukkit.getPlayer(id) == null);
         Scheduler scheduler = NixLib.get().scheduler();
+        RuntimeException failure = null;
         for (Player player : Bukkit.getOnlinePlayers()) {
-            if (scheduler.owns(player)) {
-                render(player);
-            } else {
-                scheduler.runFor(player, () -> render(player));
+            try {
+                if (scheduler.owns(player)) {
+                    render(player);
+                } else {
+                    scheduler.runFor(player, () -> render(player));
+                }
+            } catch (RuntimeException e) {
+                failure = e;
             }
+        }
+        if (failure != null) {
+            throw failure;
         }
     }
 
     @Override
     public synchronized void close() {
         closed = true;
+        ALL.remove(this);
         if (task != null) {
             task.cancel();
         }
-        shown.forEach((id, bar) -> {
+        shown.forEach((id, current) -> {
             Player player = Bukkit.getPlayer(id);
             if (player != null) {
-                player.hideBossBar(bar);
+                player.hideBossBar(current.bar());
             }
         });
         shown.clear();
     }
 
     private synchronized void start() {
+        closeOnShutdown();
+        ALL.add(this);
         task = NixLib.get().scheduler().runGlobalTimer(this::refresh, 1L, refreshTicks);
+    }
+
+    private static synchronized void closeOnShutdown() {
+        NixLib lib = NixLib.get();
+        if (owner != lib) {
+            owner = lib;
+            lib.onShutdown(() -> List.copyOf(ALL).forEach(SharedBossBar::close));
+        }
     }
 
     private void render(Player player) {
         UUID id = player.getUniqueId();
         if (closed || !player.isOnline() || !filter.test(player)) {
-            BossBar gone = shown.remove(id);
+            Shown gone = shown.remove(id);
             if (gone != null) {
-                player.hideBossBar(gone);
+                player.hideBossBar(gone.bar());
             }
             return;
         }
         Component name = text.apply(player);
-        float filled = (float) Math.max(0D, Math.min(1D, progress.applyAsDouble(player)));
-        BossBar bar = shown.get(id);
-        if (bar != null) {
+        double value = progress.applyAsDouble(player);
+        float filled = value > 0D ? (float) Math.min(1D, value) : 0F;
+        Shown current = shown.get(id);
+        if (current != null && current.player() == player) {
+            BossBar bar = current.bar();
             if (!bar.name().equals(name)) {
                 bar.name(name);
             }
             bar.progress(filled).color(color).overlay(overlay);
             return;
         }
-        bar = BossBar.bossBar(name, filled, color, overlay);
-        shown.put(id, bar);
+        BossBar bar = BossBar.bossBar(name, filled, color, overlay);
+        shown.put(id, new Shown(player, bar));
         player.showBossBar(bar);
         if (closed) {
             shown.remove(id);
             player.hideBossBar(bar);
         }
+    }
+
+    private record Shown(Player player, BossBar bar) {
     }
 
     public static final class Builder {

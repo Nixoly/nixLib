@@ -23,6 +23,7 @@ public final class Sidebar {
     private static final String OBJECTIVE = "nixlib_sidebar";
     private static final String[] ENTRIES = new String[MAX_LINES];
     private static final Map<UUID, Sidebar> ACTIVE = new ConcurrentHashMap<>();
+    private static NixLib owner;
 
     static {
         for (int i = 0; i < MAX_LINES; i++) {
@@ -77,9 +78,17 @@ public final class Sidebar {
         if (previous != null) {
             previous.close();
         }
+        closeOnShutdown();
         Sidebar sidebar = new Sidebar(player, title, supported, reuseScoreboard);
         ACTIVE.put(player.getUniqueId(), sidebar);
         return sidebar;
+    }
+
+    private static synchronized void closeOnShutdown() {
+        if (NixLib.isBootstrapped() && owner != NixLib.get()) {
+            owner = NixLib.get();
+            owner.onShutdown(() -> ACTIVE.values().forEach(Sidebar::close));
+        }
     }
 
     public static Sidebar of(UUID playerId) {

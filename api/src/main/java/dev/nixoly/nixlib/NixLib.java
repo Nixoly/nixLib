@@ -77,7 +77,7 @@ public final class NixLib {
         for (Runnable hook : current.shutdownHooks) {
             try {
                 hook.run();
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | LinkageError e) {
                 logger().log(Level.SEVERE, "Shutdown hook failed", e);
             }
         }

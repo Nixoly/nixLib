@@ -10,13 +10,16 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class SharedBossBarTest {
 
@@ -25,7 +28,7 @@ class SharedBossBarTest {
         private final Set<BossBar> bars = new HashSet<>();
 
         BarPlayer(ServerMock server, String name) {
-            super(server, name);
+            super(server, name, UUID.nameUUIDFromBytes(name.getBytes(StandardCharsets.UTF_8)));
         }
 
         @Override
@@ -108,6 +111,42 @@ class SharedBossBarTest {
         server.getScheduler().performTicks(20);
         assertThat(alex.bars).isEmpty();
         assertThat(bar.viewers()).isEmpty();
+    }
+
+    @Test
+    void rejoinBeforeTheNextRefreshShowsTheBarAgain() {
+        steve.disconnect();
+        BarPlayer back = join("Steve");
+        server.getScheduler().performTicks(10);
+
+        assertThat(back.only().name()).isEqualTo(Component.text("Hi Steve"));
+        assertThat(bar.viewers()).hasSize(2);
+    }
+
+    @Test
+    void progressWithoutAValueShowsAnEmptyBar() {
+        progress.put("Alex", 0D / 0D);
+        server.getScheduler().performTicks(10);
+
+        assertThat(alex.only().progress()).isZero();
+    }
+
+    @Test
+    void failureForOnePlayerLeavesTheOthersAlone() {
+        progress.remove("Alex");
+        progress.put("Steve", 0.75);
+
+        assertThatThrownBy(() -> bar.refresh()).isInstanceOf(NullPointerException.class);
+
+        assertThat(steve.only().progress()).isEqualTo(0.75F);
+    }
+
+    @Test
+    void shutdownHidesTheBar() {
+        NixLib.shutdown();
+
+        assertThat(alex.bars).isEmpty();
+        assertThat(steve.bars).isEmpty();
     }
 
     private BarPlayer join(String name) {

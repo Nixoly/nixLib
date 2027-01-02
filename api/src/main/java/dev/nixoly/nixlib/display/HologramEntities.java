@@ -16,11 +16,10 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 
 final class HologramEntities {
@@ -31,7 +30,7 @@ final class HologramEntities {
     private final List<Entity> parts = new ArrayList<>();
     private final HologramStyle style;
     private List<HologramLayout.Part> layout;
-    private final Set<Player> shown = Collections.newSetFromMap(new WeakHashMap<>());
+    private final Set<UUID> shown = new HashSet<>();
     private Interaction clickBox;
 
     HologramEntities(Location base, List<HologramLine> lines, HologramStyle style, boolean personal, boolean clickable) {
@@ -133,12 +132,15 @@ final class HologramEntities {
     }
 
     void showOnlyTo(Scheduler scheduler, Set<UUID> viewers) {
-        for (Player player : List.copyOf(shown)) {
-            if (!viewers.contains(player.getUniqueId()) && player.isOnline() && scheduler.owns(player)) {
+        for (UUID id : List.copyOf(shown)) {
+            Player player = Bukkit.getPlayer(id);
+            if (player == null) {
+                shown.remove(id);
+            } else if (!viewers.contains(id) && scheduler.owns(player)) {
                 for (Entity part : parts) {
                     player.hideEntity(scheduler.plugin(), part);
                 }
-                shown.remove(player);
+                shown.remove(id);
             }
         }
         for (UUID id : viewers) {
@@ -151,7 +153,7 @@ final class HologramEntities {
                     player.showEntity(scheduler.plugin(), part);
                 }
             }
-            shown.add(player);
+            shown.add(id);
         }
     }
 
