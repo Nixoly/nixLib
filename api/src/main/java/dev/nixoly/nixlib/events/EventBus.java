@@ -43,8 +43,9 @@ public final class EventBus {
 
     public Subscription subscribeAll(Object holder) {
         List<Method> annotated = new ArrayList<>();
-        for (Method method : holder.getClass().getDeclaredMethods()) {
-            if (method.getAnnotation(Subscribe.class) == null) continue;
+        Method[] declared = holder.getClass().getDeclaredMethods();
+        for (Method method : declared) {
+            if (method.getAnnotation(Subscribe.class) == null || bridgeTo(method, declared)) continue;
             if (method.getParameterCount() != 1) {
                 throw new IllegalArgumentException("@Subscribe method must take exactly one argument: " + method);
             }
@@ -131,6 +132,17 @@ public final class EventBus {
             dispatch.put(eventType, resolved);
             return resolved;
         }
+    }
+
+    private static boolean bridgeTo(Method bridge, Method[] declared) {
+        if (!bridge.isBridge() || bridge.getParameterCount() != 1) return false;
+        for (Method method : declared) {
+            if (!method.isBridge() && method.getName().equals(bridge.getName()) && method.getParameterCount() == 1
+                    && bridge.getParameterTypes()[0].isAssignableFrom(method.getParameterTypes()[0])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Set<Class<?>> hierarchy(Class<?> type) {

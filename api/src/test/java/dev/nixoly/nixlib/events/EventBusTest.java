@@ -35,6 +35,56 @@ class EventBusTest {
         assertThat(calls).hasValue(2);
     }
 
+    interface Handles<T> {
+        void handle(T event);
+    }
+
+    static final class HelloHandler implements Handles<HelloEvent> {
+        final List<String> seen = new ArrayList<>();
+
+        @Subscribe
+        @Override
+        public void handle(HelloEvent event) {
+            seen.add(event.text);
+        }
+    }
+
+    static class HiddenBase {
+        final List<String> seen = new ArrayList<>();
+
+        @Subscribe
+        public void hello(HelloEvent event) {
+            seen.add(event.text);
+        }
+    }
+
+    public static final class ShownHandler extends HiddenBase {
+    }
+
+    @Test
+    void genericHandlersRunOncePerEvent() {
+        EventBus bus = new EventBus();
+        HelloHandler handler = new HelloHandler();
+        bus.subscribeAll(handler);
+
+        bus.post(new HelloEvent("hi"));
+        bus.post("not a greeting");
+
+        assertThat(handler.seen).containsExactly("hi");
+        assertThat(bus.listenerCount()).isEqualTo(1);
+    }
+
+    @Test
+    void handlersOfAHiddenParentStillRun() {
+        EventBus bus = new EventBus();
+        ShownHandler handler = new ShownHandler();
+        bus.subscribeAll(handler);
+
+        bus.post(new HelloEvent("hi"));
+
+        assertThat(handler.seen).containsExactly("hi");
+    }
+
     @Test
     void higherPriorityRunsFirst() {
         EventBus bus = new EventBus();
