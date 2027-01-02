@@ -59,6 +59,26 @@ class TextAnimationTest {
         assertThat(rainbow.children()).hasSize(2);
     }
 
+    @Test
+    void endlessHoldKeepsTheWholeText() {
+        TextAnimation typing = TextAnimation.typewriter("Hi", 2, Integer.MAX_VALUE);
+
+        assertThat(plain(typing, 1)).isEqualTo("H");
+        assertThat(plain(typing, 2)).isEqualTo("Hi");
+        assertThat(plain(typing, 1_000_000)).isEqualTo("Hi");
+    }
+
+    @Test
+    void emojiAreNeverCutInHalf() {
+        String text = "a\ud83d\ude00b";
+        TextAnimation typing = TextAnimation.typewriter(text, 1, 1);
+        Component wave = TextAnimation.gradientScroll(text, NamedTextColor.RED, NamedTextColor.BLUE, 1).frame(0);
+
+        assertThat(typing.frameCount()).isEqualTo(3);
+        assertThat(plain(typing, 1)).isEqualTo("a\ud83d\ude00");
+        assertThat(wave.children()).extracting(part -> ((TextComponent) part).content()).containsExactly("a", "\ud83d\ude00b");
+    }
+
     private static String plain(TextAnimation animation, long tick) {
         return ColorUtils.stripColor(animation.frame(tick));
     }

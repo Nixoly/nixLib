@@ -56,6 +56,14 @@ class StringUtilsTest {
         assertThat(StringUtils.truncate("hello", 3, "...")).isEqualTo("hel");
     }
 
+    @Test
+    void truncateKeepsEmojiWhole() {
+        assertThat(StringUtils.truncate("ab\uD83D\uDE00cd", 3, "")).isEqualTo("ab");
+        assertThat(StringUtils.truncate("ab\uD83D\uDE00cd", 4, "")).isEqualTo("ab\uD83D\uDE00");
+        assertThat(StringUtils.truncate("ab\uD83D\uDE00cdef", 4, ".")).isEqualTo("ab.");
+        assertThat(StringUtils.truncate("\uD83D\uDE00cdef", 1, "...")).isEmpty();
+    }
+
     enum Odd { _A, B_, C__D, E1_2F }
 
     @Test

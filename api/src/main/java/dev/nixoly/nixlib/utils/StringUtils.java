@@ -76,8 +76,13 @@ public final class StringUtils {
         if (s == null) return null;
         if (s.length() <= max) return s;
         if (ellipsis == null) ellipsis = "";
-        if (ellipsis.length() >= max) return s.substring(0, Math.max(0, max));
-        return s.substring(0, max - ellipsis.length()) + ellipsis;
+        if (ellipsis.length() >= max) return start(s, Math.max(0, max));
+        return start(s, max - ellipsis.length()) + ellipsis;
+    }
+
+    private static String start(String s, int length) {
+        boolean splitsPair = length > 0 && Character.isSurrogatePair(s.charAt(length - 1), s.charAt(length));
+        return s.substring(0, splitsPair ? length - 1 : length);
     }
 
     public static String join(Iterable<?> items, String separator) {

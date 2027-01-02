@@ -26,7 +26,7 @@ public final class TextAnimation {
         this.ends = new int[durations.size()];
         int total = 0;
         for (int i = 0; i < ends.length; i++) {
-            total += Math.max(1, durations.get(i));
+            total = (int) Math.min(Integer.MAX_VALUE, (long) total + Math.max(1, durations.get(i)));
             ends[i] = total;
         }
         this.cycle = total;
@@ -114,7 +114,8 @@ public final class TextAnimation {
         TextColor runColor = null;
         for (int i = 0; i < colors.length; i++) {
             char c = plain.charAt(i);
-            TextColor color = c == ' ' && !visibleSpaces && runColor != null ? runColor : colors[i];
+            boolean keep = c == ' ' && !visibleSpaces || Character.isLowSurrogate(c);
+            TextColor color = keep && runColor != null ? runColor : colors[i];
             if (run.length() > 0 && !color.equals(runColor)) {
                 line.append(Component.text(run.toString(), runColor));
                 run.setLength(0);
@@ -231,6 +232,6 @@ public final class TextAnimation {
                 return close + 1;
             }
         }
-        return i + 1;
+        return i + Character.charCount(text.codePointAt(i));
     }
 }
