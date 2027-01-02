@@ -27,7 +27,7 @@ repositories {
     exclusiveContent {
         forRepositories(
             ivy {
-                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.2.0")
+                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.2.1")
                 patternLayout { artifact("[artifact]-[revision].[ext]") }
                 metadataSources { artifact() }
             }
@@ -37,9 +37,9 @@ repositories {
 }
 
 dependencies {
-    implementation("dev.nixoly.nixLib:api:2.2.0")
-    implementation("dev.nixoly.nixLib:core:2.2.0")
-    implementation("dev.nixoly.nixLib:folia:2.2.0")
+    implementation("dev.nixoly.nixLib:api:2.2.1")
+    implementation("dev.nixoly.nixLib:core:2.2.1")
+    implementation("dev.nixoly.nixLib:folia:2.2.1")
 }
 ```
 

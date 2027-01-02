@@ -9,7 +9,7 @@ on:
       tag:
         description: Semver tag to build and publish
         required: true
-        default: "2.2.0"
+        default: "2.2.1"
 
 permissions:
   contents: write
@@ -41,16 +41,11 @@ jobs:
             core/build/libs/core-*.jar
             folia/build/libs/folia-*.jar
           body: |
-            Redis no longer freezes the server while connecting, and configs, messages, menus and hooks gain features.
+            Comments in settings files stay, and SQLite keeps working after a full disk.
 
-            - Redis connects in the background, an unreachable server no longer blocks the main thread
-            - Configs can be migrated on load and keep passwords and keys out of backups and errors
-            - Messages support one language for the whole server, `%name%` placeholders and custom file names
-            - One broken language file no longer affects the others
-            - PlaceholderAPI expansions can answer whole placeholder families and be unregistered
-            - Unknown PlaceholderAPI placeholders are left as written
-            - WorldGuard hook can tell quickly whether a chunk has regions
-            - Sound and particle names from old and new versions work everywhere
+            - Config and language files are only rewritten when a key, a type or the version changes, so your own comments, order and spacing stay
+            - A transaction that cannot be rolled back no longer leaves a broken connection behind
+            - SQLite saves again as soon as the disk has space, without a restart
 
       - name: Publish to GitHub Packages
         continue-on-error: true
