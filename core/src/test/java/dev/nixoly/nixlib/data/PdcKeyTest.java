@@ -17,6 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class PdcKeyTest {
 
+    enum Rank { Vip, ADMIN }
+
     private ServerMock server;
     private MockPlugin plugin;
 
@@ -48,6 +50,18 @@ class PdcKeyTest {
         assertThat(owner.remove(sword)).isTrue();
         assertThat(owner.remove(sword)).isFalse();
         assertThat(owner.getOrDefault(sword, id)).isEqualTo(id);
+    }
+
+    @Test
+    void enumNamesKeepTheirCase() {
+        PdcKey<Rank> rank = PdcKey.enumKey(plugin, "rank", Rank.class);
+        PlayerMock player = server.addPlayer();
+
+        rank.set(player, Rank.Vip);
+        assertThat(rank.get(player)).isEqualTo(Rank.Vip);
+
+        PdcKey.string(plugin, "rank").set(player, "admin");
+        assertThat(rank.get(player)).isEqualTo(Rank.ADMIN);
     }
 
     @Test

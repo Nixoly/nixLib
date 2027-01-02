@@ -90,6 +90,21 @@ class NameCacheTest {
     }
 
     @Test
+    void tableIsCreatedOnceTheDatabaseIsBack() throws Exception {
+        try (PersistentTimersTest.FlakyDatabase flaky = new PersistentTimersTest.FlakyDatabase()) {
+            flaky.failing = "CREATE TABLE";
+            NameCache cache = NameCache.builder().database(flaky, "names").mojang(false).executor(Runnable::run).build();
+            assertThat(cache.id("Notch")).failsWithin(5, TimeUnit.SECONDS);
+            assertThat(cache.name(NOTCH)).failsWithin(5, TimeUnit.SECONDS);
+
+            flaky.failing = null;
+
+            assertThat(cache.id("Notch").get(5, TimeUnit.SECONDS)).isNull();
+            assertThat(cache.name(NOTCH).get(5, TimeUnit.SECONDS)).isNull();
+        }
+    }
+
+    @Test
     void parsesUndashedIds() {
         assertThat(NameCache.undashed("069a79f444e94726a5befca90e38aaf5")).isEqualTo(NOTCH);
     }

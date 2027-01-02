@@ -40,7 +40,9 @@ public interface Database extends AutoCloseable {
         ThreadGuard.blocking("Database.insert");
         try (Connection c = borrow(); PreparedStatement ps = c.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
             Statements.bind(ps, params);
-            ps.executeUpdate();
+            if (ps.executeUpdate() == 0 && "sqlite".equals(dialect())) {
+                return -1L;
+            }
             try (ResultSet keys = ps.getGeneratedKeys()) {
                 if (!keys.next()) {
                     return -1L;
@@ -104,7 +106,13 @@ public interface Database extends AutoCloseable {
                 }
                 throw e;
             }
-            c.setAutoCommit(autoCommit);
+            try {
+                c.setAutoCommit(autoCommit);
+            } catch (SQLException alreadyCommitted) {
+                if (this instanceof HikariDatabase pool) {
+                    pool.ds.getHikariPoolMXBean().softEvictConnections();
+                }
+            }
             return result;
         } catch (SQLException e) {
             throw new DatabaseException(failure, e);

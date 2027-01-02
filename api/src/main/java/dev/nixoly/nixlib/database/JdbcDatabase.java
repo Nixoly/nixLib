@@ -1,6 +1,7 @@
 package dev.nixoly.nixlib.database;
 
 import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.pool.HikariPool;
 import org.bukkit.configuration.ConfigurationSection;
 
 import java.io.IOException;
@@ -236,7 +237,12 @@ public final class JdbcDatabase extends HikariDatabase {
          * @throws IllegalStateException when neither a JDBC URL nor the file or database name is set
          */
         public JdbcDatabase build() {
-            JdbcDatabase database = new JdbcDatabase(hikariConfig(), type);
+            JdbcDatabase database;
+            try {
+                database = new JdbcDatabase(hikariConfig(), type);
+            } catch (HikariPool.PoolInitializationException e) {
+                throw new DatabaseException("cannot open the " + type.id() + " database: " + e.getMessage(), e);
+            }
             database.slowQueryThreshold(slowQueryThreshold);
             return database;
         }
@@ -262,6 +268,8 @@ public final class JdbcDatabase extends HikariDatabase {
             }
             if (maxLifetime != null) {
                 cfg.setMaxLifetime(maxLifetime.toMillis());
+            } else if (type == DatabaseType.SQLITE) {
+                cfg.setMaxLifetime(0L);
             }
             properties.forEach(cfg::addDataSourceProperty);
             return cfg;

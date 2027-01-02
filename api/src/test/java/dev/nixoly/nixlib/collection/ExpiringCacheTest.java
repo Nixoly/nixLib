@@ -137,6 +137,27 @@ class ExpiringCacheTest {
     }
 
     @Test
+    void expiredEntriesLeaveWithTheNextPut() {
+        List<String> evicted = new ArrayList<>();
+        ExpiringCache<String, Integer> cache = ExpiringCache.builder()
+                .expireAfterWrite(Duration.ofSeconds(10))
+                .build(now::get, (key, value) -> evicted.add(key + value));
+        cache.put("a", 1);
+        cache.put("b", 2);
+        now.addAndGet(Duration.ofSeconds(5).toNanos());
+        cache.put("c", 3);
+        now.addAndGet(Duration.ofSeconds(5).toNanos());
+
+        cache.put("d", 4);
+        assertThat(cache.size()).isEqualTo(2);
+        now.addAndGet(Duration.ofSeconds(5).toNanos());
+        cache.compute("e", old -> 5);
+
+        assertThat(cache.size()).isEqualTo(2);
+        assertThat(evicted).containsExactly("a1", "b2", "c3");
+    }
+
+    @Test
     void computeSeesOnlyLiveValues() {
         List<String> evicted = new ArrayList<>();
         ExpiringCache<String, Integer> cache = ExpiringCache.builder().expireAfterWrite(Duration.ofSeconds(10))

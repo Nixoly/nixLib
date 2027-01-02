@@ -39,7 +39,6 @@ public final class NameCache implements AutoCloseable {
     private static final String MISSING = "";
 
     private final RecordTable<NameRow> table;
-    private final CompletableFuture<Void> ready;
     private final ExpiringCache<String, UUID> byName;
     private final ExpiringCache<UUID, String> byId;
     private final ExpiringCache<String, String> notFound;
@@ -50,6 +49,7 @@ public final class NameCache implements AutoCloseable {
     private final Executor executor;
     private final HttpClient http;
     private final Object rateLock = new Object();
+    private CompletableFuture<Void> ready;
     private long nextRequestAt;
     private Subscription joins;
 
@@ -108,7 +108,7 @@ public final class NameCache implements AutoCloseable {
         if (notFound.get("n:" + lower) != null) {
             return CompletableFuture.completedFuture(null);
         }
-        return ready.thenApplyAsync(ignored -> {
+        return ready().thenApplyAsync(ignored -> {
             if (table != null) {
                 List<NameRow> rows = table.where("name_lower = ? ORDER BY seen DESC", lower);
                 if (!rows.isEmpty()) {
@@ -140,7 +140,7 @@ public final class NameCache implements AutoCloseable {
         if (notFound.get("u:" + id) != null) {
             return CompletableFuture.completedFuture(null);
         }
-        return ready.thenApplyAsync(ignored -> {
+        return ready().thenApplyAsync(ignored -> {
             if (table != null) {
                 NameRow row = table.find(id).orElse(null);
                 if (row != null) {
@@ -171,8 +171,15 @@ public final class NameCache implements AutoCloseable {
         notFound.invalidate("u:" + id);
         if (table != null && !name.equals(previous)) {
             NameRow row = new NameRow(id, name, lower, System.currentTimeMillis());
-            Futures.logFailure(ready.thenCompose(ignored -> table.saveAsync(row)), "store name " + name);
+            Futures.logFailure(ready().thenCompose(ignored -> table.saveAsync(row)), "store name " + name);
         }
+    }
+
+    private synchronized CompletableFuture<Void> ready() {
+        if (ready.isCompletedExceptionally()) {
+            ready = table.createAsync();
+        }
+        return ready;
     }
 
     private void store(NameRow row) {

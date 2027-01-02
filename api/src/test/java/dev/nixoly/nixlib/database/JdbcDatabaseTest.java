@@ -1,9 +1,13 @@
 package dev.nixoly.nixlib.database;
 
+import com.zaxxer.hikari.HikariConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.sql.DataSource;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -11,11 +15,16 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Logger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -111,6 +120,108 @@ class JdbcDatabaseTest {
                 .isInstanceOf(DatabaseException.class)
                 .hasMessageContaining("org.postgresql.Driver")
                 .hasMessageContaining("org.postgresql:postgresql");
+    }
+
+    @Test
+    void unreachableDatabaseThrowsADatabaseException() {
+        JdbcDatabase.Builder builder = JdbcDatabase.builder(DatabaseType.H2)
+                .jdbcUrl("jdbc:h2:tcp://127.0.0.1:1/mc")
+                .connectionTimeout(Duration.ofMillis(250));
+
+        assertThatThrownBy(builder::build).isInstanceOf(DatabaseException.class).hasMessageContaining("cannot open the h2 database");
+    }
+
+    @Test
+    void sqliteConnectionsAreKeptUnlessALifetimeIsSet() {
+        assertThat(JdbcDatabase.builder(DatabaseType.SQLITE).file(folder.resolve("a.db")).hikariConfig().getMaxLifetime()).isZero();
+        assertThat(JdbcDatabase.builder(DatabaseType.SQLITE).file(folder.resolve("a.db")).maxLifetime(Duration.ofMinutes(5))
+                .hikariConfig().getMaxLifetime()).isEqualTo(300_000L);
+        assertThat(JdbcDatabase.builder(DatabaseType.H2).jdbcUrl(memoryUrl()).hikariConfig().getMaxLifetime()).isPositive();
+    }
+
+    @Test
+    void closeReportsDroppedTasks() {
+        List<String> logged = new CopyOnWriteArrayList<>();
+        Logger logger = Logger.getLogger("nixLib");
+        logger.setFilter(record -> !logged.add(record.getMessage()));
+        try {
+            HikariDatabase db = track(JdbcDatabase.builder(DatabaseType.H2).jdbcUrl(memoryUrl()).poolName("Homes").maximumPoolSize(1).build());
+            CountDownLatch never = new CountDownLatch(1);
+            db.transactionAsync(c -> {
+                try {
+                    return never.await(1, TimeUnit.MINUTES);
+                } catch (InterruptedException e) {
+                    return false;
+                }
+            });
+            db.updateAsync("UPDATE homes SET world = 'a'");
+            db.updateAsync("UPDATE homes SET world = 'b'");
+
+            db.close(Duration.ofMillis(50));
+        } finally {
+            logger.setFilter(null);
+        }
+
+        assertThat(logged).containsExactly("[Homes] queries still running after 50 ms; 2 queued tasks dropped");
+    }
+
+    @Test
+    void transactionIsNotReportedAsFailedAfterItsCommit() {
+        for (String state : new String[]{null, "08006"}) {
+            HikariDatabase db = losingConnectionsAfterCommit(state);
+            db.execute("CREATE TABLE accounts (id VARCHAR(8) PRIMARY KEY, balance INT)");
+            db.execute("INSERT INTO accounts VALUES ('a', 100)");
+
+            int rows = db.transaction(c -> c.createStatement().executeUpdate("UPDATE accounts SET balance = 70"));
+            db.update("UPDATE accounts SET balance = balance - 1");
+
+            assertThat(rows).isEqualTo(1);
+            assertThat(balance(db, "a")).isEqualTo(69);
+        }
+    }
+
+    private HikariDatabase losingConnectionsAfterCommit(String state) {
+        String url = memoryUrl();
+        HikariConfig config = new HikariConfig();
+        config.setMaximumPoolSize(1);
+        config.setDataSource(intercept(DataSource.class, null, (method, args) -> {
+            if (!method.equals("getConnection")) {
+                return 0;
+            }
+            AtomicBoolean committed = new AtomicBoolean();
+            return intercept(Connection.class, DriverManager.getConnection(url), (call, values) -> {
+                committed.compareAndSet(false, call.equals("commit"));
+                if (committed.get() && call.equals("setAutoCommit")) {
+                    throw new SQLException("connection reset", state);
+                }
+                return null;
+            });
+        }));
+        return track(new HikariDatabase(config, DatabaseType.H2) {
+            @Override
+            public String dialect() {
+                return "h2";
+            }
+        });
+    }
+
+    private interface Interceptor {
+
+        Object call(String method, Object[] args) throws SQLException;
+    }
+
+    private static <T> T intercept(Class<T> type, T real, Interceptor interceptor) {
+        return type.cast(Proxy.newProxyInstance(JdbcDatabaseTest.class.getClassLoader(), new Class<?>[]{type}, (proxy, method, args) -> {
+            Object answer = interceptor.call(method.getName(), args);
+            if (answer != null || real == null) {
+                return answer;
+            }
+            try {
+                return method.invoke(real, args);
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
+            }
+        }));
     }
 
     @Test
@@ -225,6 +336,16 @@ class JdbcDatabaseTest {
 
         assertThat(first).isEqualTo(1L);
         assertThat(second).isEqualTo(2L);
+    }
+
+    @Test
+    void ignoredSqliteInsertHasNoGeneratedKey() {
+        HikariDatabase db = track(new SqliteDatabase(folder.resolve("names.db")));
+        db.execute("CREATE TABLE names (id INTEGER PRIMARY KEY, name TEXT UNIQUE)");
+
+        assertThat(db.insert("INSERT OR IGNORE INTO names (name) VALUES (?)", "steve")).isEqualTo(1L);
+        assertThat(db.insert("INSERT OR IGNORE INTO names (name) VALUES (?)", "alex")).isEqualTo(2L);
+        assertThat(db.insert("INSERT OR IGNORE INTO names (name) VALUES (?)", "steve")).isEqualTo(-1L);
     }
 
     @Test

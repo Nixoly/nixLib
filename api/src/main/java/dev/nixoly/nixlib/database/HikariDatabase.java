@@ -277,7 +277,11 @@ public abstract class HikariDatabase implements Database {
 
         boolean drained = awaitExecutor(deadline);
         if (!drained) {
-            asyncExecutor.shutdownNow();
+            int dropped = asyncExecutor.shutdownNow().size();
+            if (dropped > 0) {
+                NixLib.logger().warning("[" + poolName + "] queries still running after " + timeout.toMillis()
+                        + " ms; " + dropped + " queued tasks dropped");
+            }
             RejectedExecutionException failure = new RejectedExecutionException(
                     "Database closed before queued work completed: " + poolName);
             for (CompletableFuture<?> future : pending) {

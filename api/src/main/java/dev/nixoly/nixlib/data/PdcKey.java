@@ -264,8 +264,13 @@ public final class PdcKey<T> {
 
         @Override
         public E fromPrimitive(String primitive, PersistentDataAdapterContext context) {
+            E exact = constant(primitive);
+            return exact != null ? exact : constant(primitive.toUpperCase(Locale.ROOT));
+        }
+
+        private E constant(String name) {
             try {
-                return Enum.valueOf(enumType, primitive.toUpperCase(Locale.ROOT));
+                return Enum.valueOf(enumType, name);
             } catch (IllegalArgumentException unknown) {
                 return null;
             }

@@ -4,14 +4,17 @@ import dev.nixoly.nixlib.NixLib;
 import dev.nixoly.nixlib.concurrent.Futures;
 import dev.nixoly.nixlib.database.Database;
 import dev.nixoly.nixlib.database.RecordTable;
+import dev.nixoly.nixlib.events.Events;
+import dev.nixoly.nixlib.events.Subscription;
 import dev.nixoly.nixlib.scheduler.ScheduledTask;
 import dev.nixoly.nixlib.utils.TimeUtils;
 import dev.nixoly.nixlib.utils.Warnings;
+import org.bukkit.event.server.PluginDisableEvent;
+import org.bukkit.plugin.Plugin;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,11 +37,13 @@ public final class PersistentTimers {
     private final RecordTable<TimerRow> table;
     private final Database db;
     private final Map<String, Consumer<Job>> handlers = new ConcurrentHashMap<>();
+    private final Map<String, TimerRow> claimed = new ConcurrentHashMap<>();
     private final AtomicBoolean polling = new AtomicBoolean();
     private final Clock clock;
     private final Executor runner;
-    private final CompletableFuture<Void> ready;
+    private CompletableFuture<Void> ready;
     private ScheduledTask timer;
+    private Subscription disableListener;
 
     private PersistentTimers(Database db, String tableName, Clock clock, Executor runner) {
         this.db = db;
@@ -68,18 +73,18 @@ public final class PersistentTimers {
 
     public CompletableFuture<String> schedule(String type, String payload, Instant dueAt) {
         TimerRow row = new TimerRow(UUID.randomUUID().toString(), checkType(type), payload == null ? "" : payload, dueAt.toEpochMilli());
-        return ready.thenCompose(ignored -> table.saveAsync(row)).thenApply(ignored -> {
+        return ready().thenCompose(ignored -> table.saveAsync(row)).thenApply(ignored -> {
             scheduleLocalCheck(dueAt);
             return row.id();
         });
     }
 
     public CompletableFuture<Boolean> cancel(String id) {
-        return ready.thenCompose(ignored -> table.deleteAsync(id));
+        return ready().thenCompose(ignored -> table.deleteAsync(id));
     }
 
     public CompletableFuture<List<Job>> pending(String type) {
-        return ready.thenCompose(ignored -> table.whereAsync("type = ? ORDER BY due_at", checkType(type)))
+        return ready().thenCompose(ignored -> table.whereAsync("type = ? ORDER BY due_at", checkType(type)))
                 .thenApply(rows -> rows.stream().map(PersistentTimers::job).toList());
     }
 
@@ -87,6 +92,11 @@ public final class PersistentTimers {
         if (timer == null) {
             long period = Math.max(1L, TimeUtils.toTicks(pollEvery));
             timer = NixLib.get().scheduler().runGlobalTimer(this::poll, 1L, period);
+            if (timer != ScheduledTask.CANCELLED) {
+                Plugin plugin = NixLib.get().plugin();
+                disableListener = Events.listen(PluginDisableEvent.class).filter(event -> event.getPlugin() == plugin)
+                        .handler(event -> stop());
+            }
         }
         return this;
     }
@@ -96,6 +106,14 @@ public final class PersistentTimers {
             timer.cancel();
             timer = null;
         }
+        if (disableListener != null) {
+            disableListener.close();
+            disableListener = null;
+        }
+        List<TimerRow> unstarted = claimed.keySet().stream().map(claimed::remove).filter(Objects::nonNull).toList();
+        if (!unstarted.isEmpty()) {
+            Futures.logFailure(table.saveAllAsync(unstarted), "put " + unstarted.size() + " unstarted timer jobs back");
+        }
     }
 
     public CompletableFuture<Integer> poll() {
@@ -103,47 +121,60 @@ public final class PersistentTimers {
             return CompletableFuture.completedFuture(0);
         }
         long now = clock.millis();
-        CompletableFuture<Integer> run = ready
-                .thenCompose(ignored -> CompletableFuture.supplyAsync(() -> claimDue(now), db.executor()))
-                .thenApply(claimed -> {
-                    claimed.forEach(this::dispatch);
-                    return claimed.size();
-                })
+        CompletableFuture<Integer> run = ready()
+                .thenCompose(ignored -> CompletableFuture.supplyAsync(() -> runDue(now), db.executor()))
                 .whenComplete((count, error) -> polling.set(false));
         Futures.logFailure(run, "poll persistent timers");
         return run;
     }
 
-    private List<Job> claimDue(long now) {
-        List<TimerRow> due = table.where("due_at <= ? ORDER BY due_at", now);
-        List<Job> claimed = new ArrayList<>(due.size());
-        for (TimerRow row : due) {
+    private synchronized CompletableFuture<Void> ready() {
+        if (ready.isCompletedExceptionally()) {
+            ready = table.createAsync();
+        }
+        return ready;
+    }
+
+    private int runDue(long now) {
+        int count = 0;
+        for (TimerRow row : table.where("due_at <= ? ORDER BY due_at", now)) {
             if (!handlers.containsKey(row.type())) {
                 Warnings.once("timer-type:" + row.type(), "No handler for persistent timer type '" + row.type()
                         + "'; its jobs stay queued until one is registered.");
                 continue;
             }
-            if (table.delete(row.id())) {
-                claimed.add(job(row));
+            if (!table.delete(row.id())) {
+                continue;
             }
+            claimed.put(row.id(), row);
+            if (!dispatch(row)) {
+                if (claimed.remove(row.id()) != null) {
+                    table.save(row);
+                }
+                break;
+            }
+            count++;
         }
-        return claimed;
+        return count;
     }
 
-    private void dispatch(Job job) {
-        Consumer<Job> handler = handlers.get(job.type());
+    private boolean dispatch(TimerRow row) {
+        Consumer<Job> handler = handlers.get(row.type());
         Runnable task = () -> {
+            if (claimed.remove(row.id()) == null) {
+                return;
+            }
             try {
-                handler.accept(job);
+                handler.accept(job(row));
             } catch (RuntimeException e) {
-                NixLib.logger().log(Level.SEVERE, "Persistent timer " + job.type() + " (" + job.id() + ") failed", e);
+                NixLib.logger().log(Level.SEVERE, "Persistent timer " + row.type() + " (" + row.id() + ") failed", e);
             }
         };
         if (runner != null) {
             runner.execute(task);
-        } else {
-            NixLib.get().scheduler().runGlobal(task);
+            return true;
         }
+        return NixLib.isBootstrapped() && NixLib.get().scheduler().runGlobal(task) != ScheduledTask.CANCELLED;
     }
 
     private void scheduleLocalCheck(Instant dueAt) {

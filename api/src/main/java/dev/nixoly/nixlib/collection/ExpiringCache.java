@@ -90,7 +90,7 @@ public final class ExpiringCache<K, V> {
     /** Runs under the cache lock. {@code change} gets {@code null} for a missing entry and may return {@code null} to remove it. */
     public V compute(K key, UnaryOperator<V> change) {
         V expired = null;
-        Map.Entry<K, V> eldest = null;
+        List<Map.Entry<K, V>> dropped = List.of();
         V next;
         synchronized (this) {
             long now = clock.getAsLong();
@@ -105,15 +105,13 @@ public final class ExpiringCache<K, V> {
                 map.remove(key);
             } else {
                 map.put(key, new Entry<>(next, now, CACHE_TTL));
-                eldest = dropEldest();
+                dropped = dropOld(now);
             }
         }
         if (expired != null) {
             evicted(key, expired);
         }
-        if (eldest != null) {
-            evicted(eldest.getKey(), eldest.getValue());
-        }
+        dropped.forEach(entry -> evicted(entry.getKey(), entry.getValue()));
         return next;
     }
 
@@ -175,7 +173,7 @@ public final class ExpiringCache<K, V> {
     private V store(K key, V value, long ttlNanos, boolean onlyIfAbsent) {
         Objects.requireNonNull(value, "value");
         V expired = null;
-        Map.Entry<K, V> eldest;
+        List<Map.Entry<K, V>> dropped;
         synchronized (this) {
             long now = clock.getAsLong();
             Entry<V> current = map.get(key);
@@ -186,25 +184,30 @@ public final class ExpiringCache<K, V> {
                 return current.value;
             }
             map.put(key, new Entry<>(value, now, ttlNanos));
-            eldest = dropEldest();
+            dropped = dropOld(now);
         }
         if (expired != null) {
             evicted(key, expired);
         }
-        if (eldest != null) {
-            evicted(eldest.getKey(), eldest.getValue());
-        }
+        dropped.forEach(entry -> evicted(entry.getKey(), entry.getValue()));
         return null;
     }
 
-    private Map.Entry<K, V> dropEldest() {
-        if (maxSize <= 0 || map.size() <= maxSize) {
-            return null;
-        }
+    private List<Map.Entry<K, V>> dropOld(long now) {
+        List<Map.Entry<K, V>> dropped = List.of();
         Iterator<Map.Entry<K, Entry<V>>> entries = map.entrySet().iterator();
-        Map.Entry<K, Entry<V>> oldest = entries.next();
-        entries.remove();
-        return new AbstractMap.SimpleImmutableEntry<>(oldest.getKey(), oldest.getValue().value);
+        while (entries.hasNext()) {
+            Map.Entry<K, Entry<V>> oldest = entries.next();
+            if ((maxSize <= 0 || map.size() <= maxSize) && !expired(oldest.getValue(), now)) {
+                break;
+            }
+            if (dropped.isEmpty()) {
+                dropped = new ArrayList<>();
+            }
+            dropped.add(new AbstractMap.SimpleImmutableEntry<>(oldest.getKey(), oldest.getValue().value));
+            entries.remove();
+        }
+        return dropped;
     }
 
     private void evicted(K key, V value) {

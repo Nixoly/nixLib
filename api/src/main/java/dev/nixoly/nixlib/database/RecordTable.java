@@ -9,12 +9,17 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.ToIntFunction;
 
 public final class RecordTable<R extends Record> {
 
@@ -28,6 +33,7 @@ public final class RecordTable<R extends Record> {
     private final String upsert;
     private final String selectAll;
     private final String keyFilter;
+    final WriteOrder order = new WriteOrder();
 
     private RecordTable(Database db, String table, Class<R> type, List<String> keyComponents) {
         if (!type.isRecord()) {
@@ -96,28 +102,23 @@ public final class RecordTable<R extends Record> {
     }
 
     public void save(R record) {
-        db.update(upsert, values(record));
+        Object[] values = values(record);
+        write(List.of(keyOf(record)), key -> db.update(upsert, values));
     }
 
     public CompletableFuture<Void> saveAsync(R record) {
         Object[] values = values(record);
-        return CompletableFuture.runAsync(() -> db.update(upsert, values), db.executor());
+        return writeAsync(List.of(keyOf(record)), key -> db.update(upsert, values)).thenAccept(rows -> { });
     }
 
     public void saveAll(List<R> records) {
-        if (records.isEmpty()) {
-            return;
-        }
-        List<Object[]> rows = new ArrayList<>(records.size());
-        for (R record : records) {
-            rows.add(values(record));
-        }
-        db.batch(upsert, rows);
+        Map<List<String>, R> byKey = byKey(records);
+        write(byKey.keySet(), keys -> saveAll(byKey, keys));
     }
 
     public CompletableFuture<Void> saveAllAsync(List<R> records) {
-        List<R> copy = List.copyOf(records);
-        return CompletableFuture.runAsync(() -> saveAll(copy), db.executor());
+        Map<List<String>, R> byKey = byKey(records);
+        return writeAsync(byKey.keySet(), keys -> saveAll(byKey, keys)).thenAccept(rows -> { });
     }
 
     public Optional<R> find(Object... key) {
@@ -137,21 +138,56 @@ public final class RecordTable<R extends Record> {
     }
 
     public CompletableFuture<List<R>> whereAsync(String condition, Object... params) {
-        Object[] converted = convertAll(params);
-        return CompletableFuture.supplyAsync(() -> db.queryMany(selectAll + " WHERE " + condition, this::read, converted), db.executor());
+        return db.queryManyAsync(selectAll + " WHERE " + condition, this::read, convertAll(params));
     }
 
     public boolean delete(Object... key) {
-        return db.update("DELETE FROM " + table + " WHERE " + keyFilter, keyValues(key)) > 0;
+        Object[] values = keyValues(key);
+        return write(List.of(texts(values)), row -> db.update("DELETE FROM " + table + " WHERE " + keyFilter, values)) > 0;
     }
 
     public CompletableFuture<Boolean> deleteAsync(Object... key) {
         Object[] values = keyValues(key);
-        return CompletableFuture.supplyAsync(() -> db.update("DELETE FROM " + table + " WHERE " + keyFilter, values) > 0, db.executor());
+        return writeAsync(List.of(texts(values)), row -> db.update("DELETE FROM " + table + " WHERE " + keyFilter, values))
+                .thenApply(rows -> rows > 0);
     }
 
     public String table() {
         return table;
+    }
+
+    private int write(Collection<List<String>> keys, ToIntFunction<List<List<String>>> write) {
+        try (WriteOrder.Ticket ticket = order.ticket(keys)) {
+            return ticket.write(write);
+        }
+    }
+
+    private CompletableFuture<Integer> writeAsync(Collection<List<String>> keys, ToIntFunction<List<List<String>>> write) {
+        WriteOrder.Ticket ticket = order.ticket(keys);
+        AtomicInteger rows = new AtomicInteger();
+        return db.runAsync(() -> rows.set(ticket.write(write)))
+                .whenComplete((done, error) -> ticket.close())
+                .thenApply(done -> rows.get());
+    }
+
+    private int saveAll(Map<List<String>, R> byKey, List<List<String>> keys) {
+        return db.batch(upsert, keys.stream().map(key -> values(byKey.get(key))).toList()).length;
+    }
+
+    private Map<List<String>, R> byKey(List<R> records) {
+        Map<List<String>, R> byKey = new LinkedHashMap<>();
+        for (R record : records) {
+            byKey.put(keyOf(record), record);
+        }
+        return byKey;
+    }
+
+    private List<String> keyOf(R record) {
+        return texts(keys.stream().map(key -> value(column(key), record)).toArray());
+    }
+
+    private static List<String> texts(Object[] key) {
+        return Arrays.stream(key).map(String::valueOf).toList();
     }
 
     private Column column(String component) {
@@ -166,13 +202,17 @@ public final class RecordTable<R extends Record> {
     private Object[] values(R record) {
         Object[] values = new Object[columns.length];
         for (int i = 0; i < columns.length; i++) {
-            try {
-                values[i] = toSql(columns[i].accessor.invoke(record));
-            } catch (IllegalAccessException | InvocationTargetException e) {
-                throw new IllegalStateException("cannot read " + columns[i].name + " of " + type.getSimpleName(), e);
-            }
+            values[i] = value(columns[i], record);
         }
         return values;
+    }
+
+    private Object value(Column column, R record) {
+        try {
+            return toSql(column.accessor.invoke(record));
+        } catch (IllegalAccessException | InvocationTargetException e) {
+            throw new IllegalStateException("cannot read " + column.name + " of " + type.getSimpleName(), e);
+        }
     }
 
     private Object[] keyValues(Object[] key) {
@@ -278,10 +318,18 @@ public final class RecordTable<R extends Record> {
             return "VARCHAR(64)";
         }
         if (type == String.class) {
-            return key ? "VARCHAR(191)" : (dialect == DatabaseType.SQL_SERVER ? "NVARCHAR(MAX)" : "TEXT");
+            if (key) {
+                return "VARCHAR(191)";
+            }
+            return switch (dialect) {
+                case MYSQL, MARIADB -> "MEDIUMTEXT";
+                case SQL_SERVER -> "NVARCHAR(MAX)";
+                default -> "TEXT";
+            };
         }
         if (type == byte[].class) {
             return switch (dialect) {
+                case MYSQL, MARIADB -> "MEDIUMBLOB";
                 case POSTGRESQL -> "BYTEA";
                 case SQL_SERVER -> "VARBINARY(MAX)";
                 default -> "BLOB";

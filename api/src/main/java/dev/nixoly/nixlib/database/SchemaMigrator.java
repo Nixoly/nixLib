@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.regex.Matcher;
@@ -26,6 +27,7 @@ public final class SchemaMigrator {
 
     private static final Pattern FILE = Pattern.compile("V(\\d+)__(.+?)(?:\\.([a-z0-9]+))?\\.sql");
     private static final String ANY_DIALECT = "";
+    private static final int SLOW_STATEMENT_MILLIS = 600_000;
 
     private final Database db;
     private final String table;
@@ -57,12 +59,7 @@ public final class SchemaMigrator {
     }
 
     private Result migrate() {
-        db.execute(createTableSql());
-        Map<Integer, Long> history = new HashMap<>();
-        for (long[] row : db.queryMany("SELECT version, checksum FROM " + table,
-                rs -> new long[]{rs.getInt(1), rs.getLong(2)})) {
-            history.put((int) row[0], row[1]);
-        }
+        Map<Integer, Long> history = openHistory();
         int previous = history.keySet().stream().mapToInt(Integer::intValue).max().orElse(0);
         String dialect = db.dialect();
         List<String> warnings = new ArrayList<>();
@@ -78,6 +75,7 @@ public final class SchemaMigrator {
                 if (script != null && recorded != 0L && recorded != script.checksum()) {
                     warnings.add("V" + version + " (" + migration.description() + ") changed after it was applied");
                 }
+                current = Math.max(current, version);
                 continue;
             }
             if (version < previous) {
@@ -85,11 +83,57 @@ public final class SchemaMigrator {
                         + previous + " and was skipped");
                 continue;
             }
-            apply(version, migration, dialect);
-            applied.add("V" + version + " " + migration.description());
+            try {
+                apply(version, migration, dialect);
+                applied.add("V" + version + " " + migration.description());
+            } catch (DatabaseException e) {
+                history = awaitOtherServer(version, e);
+            }
             current = version;
         }
         return new Result(previous, current, List.copyOf(applied), List.copyOf(warnings));
+    }
+
+    private Map<Integer, Long> openHistory() {
+        try {
+            db.execute(createTableSql());
+        } catch (DatabaseException e) {
+            try {
+                return history();
+            } catch (DatabaseException unreadable) {
+                throw e;
+            }
+        }
+        return history();
+    }
+
+    private Map<Integer, Long> history() {
+        Map<Integer, Long> history = new HashMap<>();
+        for (long[] row : db.queryMany("SELECT version, checksum FROM " + table,
+                rs -> new long[]{rs.getInt(1), rs.getLong(2)})) {
+            history.put((int) row[0], row[1]);
+        }
+        return history;
+    }
+
+    private Map<Integer, Long> awaitOtherServer(int version, DatabaseException failure) {
+        int attempts = Set.of("sqlite", "h2").contains(db.dialect()) ? 1 : 25;
+        try {
+            for (int i = 0; i < attempts; i++) {
+                if (i > 0) {
+                    Thread.sleep(200L);
+                }
+                Map<Integer, Long> history = history();
+                if (history.containsKey(version)) {
+                    return history;
+                }
+            }
+        } catch (DatabaseException e) {
+            failure.addSuppressed(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        throw failure;
     }
 
     private void apply(int version, Migration migration, String dialect) {
@@ -100,15 +144,13 @@ public final class SchemaMigrator {
         long checksum = script == null ? 0L : script.checksum();
         try {
             db.transaction(connection -> {
-                if (script != null) {
-                    try (Statement statement = connection.createStatement()) {
+                withSlowStatements(connection, script == null ? migration.step() : c -> {
+                    try (Statement statement = c.createStatement()) {
                         for (String sql : split(script.sql())) {
                             statement.execute(sql);
                         }
                     }
-                } else {
-                    migration.step().run(connection);
-                }
+                });
                 try (PreparedStatement insert = connection.prepareStatement("INSERT INTO " + table
                         + " (version, description, checksum, applied_at) VALUES (?, ?, ?, ?)")) {
                     insert.setInt(1, version);
@@ -122,6 +164,25 @@ public final class SchemaMigrator {
         } catch (DatabaseException e) {
             throw new DatabaseException("migration V" + version + " (" + migration.description() + ") failed", e);
         }
+    }
+
+    private static int networkTimeout(Connection connection) {
+        try {
+            return connection.getNetworkTimeout();
+        } catch (SQLException | AbstractMethodError unsupported) {
+            return 0;
+        }
+    }
+
+    private static void withSlowStatements(Connection connection, Step work) throws SQLException {
+        int timeout = networkTimeout(connection);
+        if (timeout <= 0 || timeout >= SLOW_STATEMENT_MILLIS) {
+            work.run(connection);
+            return;
+        }
+        connection.setNetworkTimeout(Runnable::run, SLOW_STATEMENT_MILLIS);
+        work.run(connection);
+        connection.setNetworkTimeout(Runnable::run, timeout);
     }
 
     private String createTableSql() {
@@ -269,6 +330,10 @@ public final class SchemaMigrator {
                     result.complete(migrator.migrate());
                 } catch (RuntimeException | Error e) {
                     result.completeExceptionally(e);
+                }
+            }).whenComplete((done, error) -> {
+                if (error != null) {
+                    result.completeExceptionally(error);
                 }
             });
             return result;
