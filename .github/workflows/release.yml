@@ -9,7 +9,7 @@ on:
       tag:
         description: Semver tag to build and publish
         required: true
-        default: "2.2.1"
+        default: "2.3.0"
 
 permissions:
   contents: write
@@ -41,11 +41,23 @@ jobs:
             core/build/libs/core-*.jar
             folia/build/libs/folia-*.jar
           body: |
-            Comments in settings files stay, and SQLite keeps working after a full disk.
+            Fixes across the whole library, from player data and menus to commands, texts and settings files.
 
-            - Config and language files are only rewritten when a key, a type or the version changes, so your own comments, order and spacing stay
-            - A transaction that cannot be rolled back no longer leaves a broken connection behind
-            - SQLite saves again as soon as the disk has space, without a restart
+            - Texts with § colour codes work in messages, items and menu titles instead of throwing an error
+            - Player data survives a quick server switch, a value that cannot be saved and a Redis restart
+            - Async table writes keep their order, and timer jobs are not lost when the plugin stops
+            - Items in input menus are no longer lost when the server stops or the player dies
+            - Menus can be opened from click, open and close handlers
+            - Commands work as soon as they are registered, and the first plugin keeps a label that two want
+            - Restricted commands stay out of tab completion and `/help`
+            - Stacks above 99 and the item on the cursor are saved in full
+            - Settings files keep a copy before an owner's value is replaced, and `1.20` stays `1.20`
+            - Errors no longer quote settings files or webhook urls, so passwords and tokens stay out of the log
+            - Player text from a `placeholders` hook can no longer carry click commands into a message
+            - `item-model`, `tooltip-style` and `hide-tooltip` work in item configs
+            - Redstone ore and wind charges no longer clear the marks of placed blocks
+            - Sidebars, timed bars and shared boss bars leave the screen when the plugin is disabled
+            - Behaviour changes are listed under "Upgrading from 2.2" in the README
 
       - name: Publish to GitHub Packages
         continue-on-error: true

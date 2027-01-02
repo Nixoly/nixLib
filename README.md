@@ -27,7 +27,7 @@ repositories {
     exclusiveContent {
         forRepositories(
             ivy {
-                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.2.1")
+                url = uri("https://github.com/Nixoly/nixLib/releases/download/2.3.0")
                 patternLayout { artifact("[artifact]-[revision].[ext]") }
                 metadataSources { artifact() }
             }
@@ -37,9 +37,9 @@ repositories {
 }
 
 dependencies {
-    implementation("dev.nixoly.nixLib:api:2.2.1")
-    implementation("dev.nixoly.nixLib:core:2.2.1")
-    implementation("dev.nixoly.nixLib:folia:2.2.1")
+    implementation("dev.nixoly.nixLib:api:2.3.0")
+    implementation("dev.nixoly.nixLib:core:2.3.0")
+    implementation("dev.nixoly.nixLib:folia:2.3.0")
 }
 ```
 
@@ -97,9 +97,9 @@ db.queryManyAsync("SELECT ...", Row::read);
 
 `Futures.onGlobal`, `onRegion` and `onEntity` hop a result back to the right thread, and
 `logFailure(future, "saving homes")` makes sure a failed future ends up in the log instead of
-vanishing. The blocking variants (`load`, `save`, `query`) still exist; called on the server thread
-they log one warning per call site. `ThreadGuard.mode(Mode.THROW)` turns that into an exception
-for tests, `Mode.OFF` silences it.
+vanishing. The blocking variants (`load`, `save`, `query`) still exist. Once the server is ticking,
+calling one on the server thread logs one warning per call site. `ThreadGuard.mode(Mode.THROW)`
+turns that into an exception for tests, `Mode.OFF` silences it.
 
 ## Config
 
@@ -128,8 +128,8 @@ public final class MyConfig extends Config {
     protected void registerMigrations(MigrationRegistry registry) {
         registry.register(1, 2, ctx -> {
             // old key 'max_homes' -> nested limits.max-homes
-            Object legacy = ctx.data().remove("max_homes");
-            if (legacy != null) Nodes.set(ctx.data(), "limits.max-homes", legacy);
+            Object legacy = ctx.root().remove("max_homes");
+            if (legacy != null) Nodes.set(ctx.root(), "limits.max-homes", legacy);
         });
     }
 }
@@ -162,11 +162,14 @@ watcher.close();   // onDisable
 `ConfigFile` is the version without a config class: the file in your jar is the template, missing
 keys are added on load, and you read values by path. A file that already has every key is left alone,
 so comments an owner added stay. After a version change the old file is kept as
-`config.<version>.bak`. A file that is not valid YAML is copied to `config.broken.bak` and the
-defaults are used until it is fixed.
+`config.<version>.bak`. When a rewrite would drop a value or a comment, for example a misspelt key,
+the file is kept as `config.old.bak` first. A file that is not valid YAML is copied to
+`config.broken.bak` and the defaults are used until it is fixed.
 
-`SyncOptions` handles the awkward files: `migrate((user, bundled) -> ...)` rewrites an old file before
-it is merged, and `secret("password")` hides that key in backups and keeps its value out of error messages.
+Errors name the line and never quote the file, so passwords stay out of the log. `SyncOptions` handles
+the awkward files: `migrate((user, bundled) -> ...)` rewrites an old file before it is merged, and
+`secret("password")` hides that key in backups. A file with secrets that would lose a value is left as
+it is, with a warning.
 
 ```java
 ConfigFile config = ConfigFile.load(this, "config.yml")
@@ -408,8 +411,11 @@ long id = db.insert("INSERT INTO reports (body) VALUES (?)", text);   // generat
 db.upsert("stats", List.of("uuid"), List.of("uuid", "kills", "deaths"), uuid, kills, deaths);
 ```
 
-Every call has an `*Async` twin running on the database's own workers. They are drained during
-shutdown, and the close itself can stay off the server thread:
+Every call has an `*Async` twin running on the database's own workers. On a network database those
+run side by side, so two `updateAsync` calls can finish in either order. Put writes that belong
+together in one `transaction`, or use `RecordTable`, which keeps the writes to a row in order.
+
+The workers are drained during shutdown, and the close itself can stay off the server thread:
 
 ```java
 db.closeAsync(Duration.ofSeconds(2));
@@ -441,13 +447,15 @@ result.warnings().forEach(getLogger()::warning);
 
 A failing migration rolls back and stops the run with the version in the
 message. Editing a script after it ran only produces a warning, so a fixed typo
-in an old file does not lock anyone out.
+in an old file does not lock anyone out. When several servers share a database,
+start one of them first after an update.
 
 ## Player data
 
 `PlayerDataStore<T>` keeps one value per online player in memory and writes changed values back in
-batches. Loads and saves share one worker thread per store, so the save queued on quit always lands
-before the load of a quick rejoin, and a rejoin before that save even runs keeps the same object.
+batches. A quick rejoin never reads an old row: a load that comes before the save of the quit is done
+gets the same object. The loader and the saver run on threads of their own, so make them safe to run
+at the same time.
 
 ```java
 PlayerDataStore<Stats> stats = PlayerDataStore.<Stats>builder("Stats")
@@ -477,7 +485,9 @@ stats.close(Duration.ofSeconds(10));   // onDisable
 `bind` loads during `AsyncPlayerPreLoginEvent`, so the value is ready by the time the player joins;
 a load that fails or takes longer than `loginTimeout` refuses the login instead of letting the
 player in with empty data. Quits unload. Only values touched through `modify` or `markDirty` are
-written, and a failed save stays dirty for the next flush. `get` never blocks and never allocates.
+written, and a failed save stays dirty for the next flush. When a batch fails, its values are saved one
+by one, so one bad value does not hold back the others. `close` returns `false` and logs the ids when
+something could not be saved. `get` never blocks and never allocates.
 
 ### Several servers, one database
 
@@ -498,12 +508,12 @@ stats.close(Duration.ofSeconds(10));   // onDisable, store first
 lock.close();
 ```
 
-Use the same prefix on every server that shares the data. If the old server does not let go in time
-the login is refused. A crashed server keeps its players locked until `expiry` runs out, 30 seconds
-by default. Once the data moved on, `modify` on the old server returns `false` and changes nothing.
-If the switch fails and the player stays, the old server loads the data again. Jedis is
-`compileOnly`, so shade Jedis 8 yourself. `DataLock` is the interface to implement for something else
-than Redis.
+Use the same prefix on every server that shares the data, and give every store a lock with a prefix of
+its own. If the old server does not let go in time the login is refused. A crashed server keeps its
+players locked until `expiry` runs out, 30 seconds by default. Once the data moved on, `modify` on the
+old server returns `false` and changes nothing. If the switch fails and the player stays, the old
+server loads the data again. Jedis is `compileOnly`, so shade Jedis 8 yourself. `DataLock` is the
+interface to implement for something else than Redis.
 
 ## Sidebar and HUD
 
@@ -649,6 +659,10 @@ number red while the player types and hides what they have no permission for. Yo
 and tab completion stay the same. Older servers, Spigot and commands registered later use the command
 map. Override `ArgumentType.syntax()` to tell the client more about your own types.
 
+A command works right after `register`. When two plugins want the same label or alias, the first one
+keeps it and the other stays reachable as `/plugin:label`. Call `CommandRegistrar.unregister(this, spec)`
+in `onDisable` if your plugin can be unloaded while the server runs.
+
 ## Chat prompts
 
 Ask a player to type something in chat. The answer never reaches public chat,
@@ -690,9 +704,9 @@ the registered item or `null`.
 
 ## Player snapshots
 
-`PlayerSnapshot` captures inventory, ender chest, experience, health, food,
-effects, game mode, flight and location, and puts them back later. It is meant
-for arenas and minigames that take players' things away for a while.
+`PlayerSnapshot` captures inventory, the item on the cursor, ender chest, experience,
+health, food, effects, game mode, flight and location, and puts them back later. It is
+meant for arenas and minigames that take players' things away for a while.
 
 ```java
 PlayerSnapshot before = PlayerSnapshot.capture(player);
@@ -723,7 +737,8 @@ proxy.playerCount("lobby").thenAccept(count -> ...);
 
 Plugin messages need an online player to travel through. When nobody is
 online, outgoing messages wait in a queue of up to 100 and go out a tick after
-someone joins. Queries time out after five seconds.
+someone joins. Queries time out after five seconds. A message that travels through a
+player who leaves in the same tick is lost.
 
 ## YAML menus
 
@@ -787,7 +802,7 @@ homes.whereAsync("owner = ?", id).thenAccept(list -> ...);
 ```
 
 `RecordTable` maps record components to columns, upserts per dialect and has a sync and async
-version of every call.
+version of every call. Writes to the same row are stored in the order you made them.
 
 `Leaderboard.builder("kills").source(() -> loadTop()).limit(100).refreshEvery(Duration.ofMinutes(1))`
 refreshes off-thread and answers `top(n)`, `at(rank)` and `rankOf(id)` from memory.
@@ -846,11 +861,13 @@ Without `onMessage` it only sends. Messages arrive on the Redis thread.
 
 `RegionWatcher.watch(index).onEnter(...).onLeave(...).canEnter(gate).start()` fires enter and leave
 for a `RegionIndex`, and a gate can push players back. Moves inside the same block cost a few
-nanoseconds and nothing is allocated.
+nanoseconds and nothing is allocated. Gates run at `HIGH`, enter and leave at `MONITOR` with the final
+target. Riding a vehicle or another player does not pass the gates.
 
 `PlacedBlocks.track(plugin).only(type -> ores.contains(type)).start()` remembers player-placed blocks
 in chunk data, following pistons, explosions, burning and flowing liquids, so `isPlaced(block)` keeps
-ore and crop farms honest across restarts.
+ore and crop farms honest across restarts. Ask it below `MONITOR` in a `BlockBreakEvent`, the mark is
+gone after that.
 
 ## Tools
 
@@ -910,15 +927,16 @@ turning sidebar titles into packets.
   for stashing things in SQL columns or PDC values.
 - `ItemArrayCodec` - compact binary form for whole inventories. Only filled
   slots are written, each as Paper's NBT bytes with the data version, so items
-  upgrade on load. `snapshot(contents)` copies an inventory on the server
-  thread, `encode` can then run on any thread. `checksum(bytes)` lets you skip
-  writes when nothing changed.
+  upgrade on load. Stacks above 99 keep their amount. `snapshot(contents)`
+  copies an inventory on the server thread, `encode` can then run on any
+  thread. `checksum(bytes)` lets you skip writes when nothing changed.
 - `TaskQueue` - one named worker thread that runs tasks in submit order.
   `execute` logs failures, `submit`/`supply` hand them back through the future,
   `close(timeout)` drains what is queued.
 - `Cooldown<K>` - per-key cooldowns, `tryAcquire(key, duration)` is atomic.
-- `InventoryUtils.giveOrDrop(player, items)` - fills the inventory and drops
-  the rest at the player's feet.
+- `InventoryUtils.giveOrDrop(player, items)` - fills the inventory, drops
+  the rest at the player's feet and returns how many stacks landed there.
+  The stacks you pass in stay unchanged.
 - `PdcKey<T>` - typed persistent data keys. Build them once as constants
   (`PdcKey.uuid(plugin, "owner")`, `string`, `integer`, `bool`, `enumKey`, or
   `of(key, type)`) and read or write items, entities and chunks with
@@ -937,12 +955,45 @@ turning sidebar titles into packets.
   `1d 2h 30m` with your own unit labels if you like, `formatClock` for
   `01:02:30` and `toTicks` for the scheduler.
 
+## Upgrading from 2.2
+
+- `InventoryUtils.giveOrDrop` and `addOrDrop` no longer shrink the stacks you pass in. Use the returned
+  number of dropped stacks instead of reading the leftovers.
+- A menu opened or closed inside `onOpen`, `onClose` or an anvil handler shows one tick later.
+- Items in input slots go back to the player when the plugin is disabled and drop when the player dies.
+  Close handlers do not run on disable.
+- `glow: true` in an item config uses the glint override on 1.20.5+ instead of a hidden enchantment.
+  `item-model`, `tooltip-style` and `hide-tooltip` used to be ignored on some versions and now apply.
+- A menu fails to load when a requirement stands outside `requirements:`. It used to be skipped.
+- A `String` option gives you numbers the way the owner wrote them: `1.20` stays `1.20`.
+- `ConfigFile.save` throws when a file with secrets was edited since it was loaded. Any other file is
+  copied to `config.old.bak` before an owner's edit is overwritten.
+- `PlayerDataStore.bind` also loads players who are already online, and `close` returns `false` when a
+  value could not be saved.
+- `PlayerSnapshot` also stores the item on the cursor. Remove your own code for it, or the item
+  doubles. `restore` from another thread fails when the player has left.
+- `RecordTable` skips an async write that is older than the stored one. After `close` its async methods
+  return a failed future instead of throwing. New tables on MySQL and MariaDB use `MEDIUMTEXT` and
+  `MEDIUMBLOB`; existing ones keep their 64 KB columns until you alter them.
+- `JdbcDatabase.build()` throws a `DatabaseException` when the database cannot be reached.
+- `PersistentTimers.stop()` puts jobs that have not started back into the table.
+- `Futures.onGlobal`, `onRegion` and `onEntity` fail when the plugin is disabled. They used to stay open.
+- The executors of `Scheduler` throw `RejectedExecutionException` when the plugin is disabled or the
+  entity is gone.
+- `NixLib.shutdown()` also removes sidebars, timed bars and shared boss bars.
+- A command label or alias that two plugins want goes to the one that registered it first, as in 1.x.
+  The log says `was already taken` for the other one.
+- A restricted subcommand without `onPermissionDenied` answers nothing, and restricted names no longer
+  show up in tab completion or `/help`.
+- `cooldown` and `confirm` of a root command also apply when the player types extra words.
+- `NixCommand.execute` and `tabComplete` wrap what your code throws in a `CommandException`.
+- `RegionWatcher` fires enter and leave at `MONITOR` instead of `HIGH`. Gates stay at `HIGH`.
+
 ## Upgrading from 2.0
 
-- On Paper 1.20.6+ a command registered in `onEnable` can be used once all plugins are enabled, not
-  right after `register` returns.
-- There a command answers players who lack its own permission like an unknown command. Set
-  `onPermissionDenied` to show your message instead.
+- On Paper 1.20.6+ a command answers players who lack its own permission like an unknown command. Set
+  `onPermissionDenied` to show your message instead. The command stays hidden from tab completion and
+  `/help`.
 - `NixLib.bootstrap(this)` uses virtual threads on Java 21+. Pass a thread count to keep the pool.
 - `PlayerDataStore.modify` also returns `false` after another server took the data over. That only
   happens with `lock`.
