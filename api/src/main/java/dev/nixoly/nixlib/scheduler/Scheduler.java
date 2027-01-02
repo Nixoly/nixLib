@@ -6,6 +6,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.plugin.Plugin;
 
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 
 public interface Scheduler {
@@ -49,15 +50,15 @@ public interface Scheduler {
     boolean isRegionThreaded();
 
     default Executor globalExecutor() {
-        return this::runGlobal;
+        return task -> requireAccepted(runGlobal(task));
     }
 
     default Executor regionExecutor(Location location) {
-        return task -> runAt(location, task);
+        return task -> requireAccepted(runAt(location, task));
     }
 
     default Executor entityExecutor(Entity entity) {
-        return task -> runFor(entity, task);
+        return task -> requireAccepted(runFor(entity, task));
     }
 
     default boolean owns(Entity entity) {
@@ -66,5 +67,11 @@ public interface Scheduler {
 
     default boolean owns(Location location) {
         return WorldThreadAccess.canReadBlocks(location);
+    }
+
+    private static void requireAccepted(ScheduledTask scheduled) {
+        if (scheduled == ScheduledTask.CANCELLED) {
+            throw new RejectedExecutionException("the plugin is disabled or the entity is gone");
+        }
     }
 }

@@ -1,6 +1,7 @@
 package dev.nixoly.nixlib.concurrent;
 
 import dev.nixoly.nixlib.NixLib;
+import dev.nixoly.nixlib.scheduler.ScheduledTask;
 import dev.nixoly.nixlib.scheduler.Scheduler;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
@@ -9,7 +10,7 @@ import java.util.Objects;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 
@@ -30,21 +31,18 @@ public final class Futures {
 
     public static <T> CompletableFuture<T> onGlobal(CompletableFuture<T> future) {
         Scheduler scheduler = NixLib.get().scheduler();
-        return hop(future, (value, task) -> scheduler.runGlobal(task));
+        return hop(future, (out, task) -> scheduler.runGlobal(task));
     }
 
     public static <T> CompletableFuture<T> onRegion(CompletableFuture<T> future, Location location) {
         Scheduler scheduler = NixLib.get().scheduler();
-        return hop(future, (value, task) -> scheduler.runAt(location, task));
+        return hop(future, (out, task) -> scheduler.runAt(location, task));
     }
 
     public static <T> CompletableFuture<T> onEntity(CompletableFuture<T> future, Entity entity) {
         Scheduler scheduler = NixLib.get().scheduler();
-        CompletableFuture<T> out = new CompletableFuture<>();
-        future.whenComplete((value, error) -> scheduler.runFor(entity,
-                () -> complete(out, value, error),
+        return hop(future, (out, task) -> scheduler.runFor(entity, task,
                 () -> out.completeExceptionally(new CancellationException(entity + " left before the result arrived"))));
-        return out;
     }
 
     public static <T> CompletableFuture<T> logFailure(CompletableFuture<T> future, String action) {
@@ -63,9 +61,14 @@ public final class Futures {
         return current;
     }
 
-    private static <T> CompletableFuture<T> hop(CompletableFuture<T> future, BiConsumer<T, Runnable> dispatch) {
+    private static <T> CompletableFuture<T> hop(CompletableFuture<T> future,
+                                                BiFunction<CompletableFuture<T>, Runnable, ScheduledTask> dispatch) {
         CompletableFuture<T> out = new CompletableFuture<>();
-        future.whenComplete((value, error) -> dispatch.accept(value, () -> complete(out, value, error)));
+        future.whenComplete((value, error) -> {
+            if (dispatch.apply(out, () -> complete(out, value, error)) == ScheduledTask.CANCELLED) {
+                complete(out, null, error != null ? error : new CancellationException("the plugin is disabled"));
+            }
+        });
         return out;
     }
 

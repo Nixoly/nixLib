@@ -3,13 +3,19 @@ package dev.nixoly.nixlib.scheduler;
 import be.seeseemelk.mockbukkit.MockBukkit;
 import be.seeseemelk.mockbukkit.MockPlugin;
 import be.seeseemelk.mockbukkit.ServerMock;
+import be.seeseemelk.mockbukkit.entity.PlayerMock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class BukkitSchedulerTest {
 
@@ -94,6 +100,35 @@ class BukkitSchedulerTest {
     }
 
     @Test
+    void executorsRefuseTasksOnceThePluginIsDisabled() {
+        List<Executor> executors = List.of(scheduler.globalExecutor(), scheduler.regionExecutor(null),
+                scheduler.entityExecutor(null));
+        CompletableFuture<String> loaded = new CompletableFuture<>();
+        List<CompletableFuture<Void>> chained = executors.stream()
+                .map(executor -> loaded.thenAcceptAsync(value -> {}, executor)).toList();
+        server.getPluginManager().disablePlugin(plugin);
+
+        loaded.complete("data");
+
+        assertThat(chained).allMatch(CompletableFuture::isCompletedExceptionally);
+        for (Executor executor : executors) {
+            assertThatThrownBy(() -> executor.execute(() -> {})).isInstanceOf(RejectedExecutionException.class);
+        }
+    }
+
+    @Test
+    void executorsRunTasksOnTheNextTick() {
+        AtomicInteger n = new AtomicInteger();
+        scheduler.globalExecutor().execute(n::incrementAndGet);
+        scheduler.regionExecutor(null).execute(n::incrementAndGet);
+        scheduler.entityExecutor(null).execute(n::incrementAndGet);
+
+        server.getScheduler().performOneTick();
+
+        assertThat(n).hasValue(3);
+    }
+
+    @Test
     void cancelAllAfterDisableDoesNotThrowAndNotDeadlock() {
         scheduler.runGlobalLater(() -> {}, 10);
         MockBukkit.getMock().getPluginManager().disablePlugin(plugin);
@@ -173,6 +208,24 @@ class BukkitSchedulerTest {
         assertThat(ticks).hasValue(1);
         assertThat(handle.isCancelled()).isTrue();
         assertThat(scheduler.trackedCount()).isZero();
+    }
+
+    @Test
+    void entityTasksStopForAPlayerWhoLeftAndCameBack() {
+        PlayerMock before = server.addPlayer();
+        AtomicInteger ticks = new AtomicInteger();
+        AtomicInteger retired = new AtomicInteger();
+        scheduler.runForTimer(before, task -> ticks.incrementAndGet(), retired::incrementAndGet, 1, 5);
+        scheduler.runForLater(before, ticks::incrementAndGet, 5);
+        server.getScheduler().performOneTick();
+
+        before.disconnect();
+        server.addPlayer(new PlayerMock(server, before.getName(), before.getUniqueId()));
+        scheduler.runFor(before, ticks::incrementAndGet, retired::incrementAndGet);
+        server.getScheduler().performTicks(20);
+
+        assertThat(ticks).hasValue(1);
+        assertThat(retired).hasValue(2);
     }
 
     @Test

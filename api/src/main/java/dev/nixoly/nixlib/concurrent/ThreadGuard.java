@@ -44,11 +44,27 @@ public final class ThreadGuard {
         if (current == Mode.THROW) {
             throw new IllegalStateException(operation + " blocks; call the async variant from a server thread");
         }
-        StackTraceElement caller = callerOutsideLibrary();
+        if (startingOrStopping()) {
+            return;
+        }
+        String caller = callerOutsideLibrary();
         String site = operation + "@" + caller;
         if (WARNED.add(site)) {
             NixLib.logger().log(Level.WARNING, operation + " ran on a server thread and blocked the tick (called from "
                     + caller + "). Use the async variant.");
+        }
+    }
+
+    private static boolean startingOrStopping() {
+        if (NixLib.isBootstrapped() && !NixLib.get().plugin().isEnabled()) {
+            return true;
+        }
+        try {
+            return Bukkit.getCurrentTick() <= 0;
+        } catch (IllegalStateException noRegionTicksHere) {
+            return true;
+        } catch (NoSuchMethodError spigot) {
+            return false;
         }
     }
 
@@ -57,13 +73,11 @@ public final class ThreadGuard {
         mode = Mode.WARN;
     }
 
-    private static StackTraceElement callerOutsideLibrary() {
-        StackTraceElement[] trace = new Throwable().getStackTrace();
-        for (StackTraceElement element : trace) {
-            if (!element.getClassName().startsWith(LIBRARY_PACKAGE)) {
-                return element;
-            }
-        }
-        return trace.length > 0 ? trace[trace.length - 1] : null;
+    private static String callerOutsideLibrary() {
+        return StackWalker.getInstance().walk(frames -> frames
+                .dropWhile(frame -> frame.getClassName().startsWith(LIBRARY_PACKAGE))
+                .findFirst()
+                .map(frame -> frame.toStackTraceElement().toString())
+                .orElse("the library"));
     }
 }

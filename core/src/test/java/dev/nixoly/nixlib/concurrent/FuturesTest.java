@@ -8,11 +8,15 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -73,6 +77,19 @@ class FuturesTest {
     }
 
     @Test
+    void futuresFailWhenThePluginIsDisabled() {
+        PlayerMock player = server.addPlayer();
+        CompletableFuture<String> done = CompletableFuture.completedFuture("x");
+        server.getPluginManager().disablePlugin(NixLib.get().plugin());
+
+        assertThat(Futures.onGlobal(done)).isCompletedExceptionally();
+        assertThat(Futures.onRegion(done, player.getLocation())).isCompletedExceptionally();
+        assertThat(Futures.onEntity(done, player)).isCompletedExceptionally();
+        assertThatThrownBy(() -> Futures.onGlobal(CompletableFuture.failedFuture(new IllegalStateException("boom"))).join())
+                .hasRootCauseMessage("boom");
+    }
+
+    @Test
     void failuresKeepTheirOriginalCause() {
         CompletableFuture<Object> source = Futures.io(() -> {
             throw new IllegalStateException("boom");
@@ -95,5 +112,37 @@ class FuturesTest {
             ThreadGuard.blocking("Database.update");
             return true;
         }).join()).isTrue();
+    }
+
+    @Test
+    void threadGuardWarnsOnlyWhileTheServerTicks() {
+        List<String> warnings = new ArrayList<>();
+        NixLib.logger().addHandler(new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                warnings.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        });
+
+        ThreadGuard.blocking("Database.load");
+        server.getScheduler().performOneTick();
+        assertThat(warnings).isEmpty();
+
+        for (int i = 0; i < 2; i++) {
+            ThreadGuard.blocking("Database.update");
+        }
+        assertThat(warnings).singleElement().asString().startsWith("Database.update ran on a server thread");
+
+        server.getPluginManager().disablePlugin(NixLib.get().plugin());
+        ThreadGuard.blocking("Database.flush");
+        assertThat(warnings).hasSize(1);
     }
 }

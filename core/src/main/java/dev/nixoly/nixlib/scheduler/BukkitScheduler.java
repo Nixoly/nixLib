@@ -162,7 +162,7 @@ public final class BukkitScheduler implements Scheduler {
 
     private static boolean attached(Entity entity) {
         if (entity == null) return true;
-        return entity instanceof Player player ? player.isOnline() : entity.isValid();
+        return entity instanceof Player player ? Bukkit.getPlayer(player.getUniqueId()) == player : entity.isValid();
     }
 
     private class BukkitWrapper implements ScheduledTask {
