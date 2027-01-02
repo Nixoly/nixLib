@@ -161,7 +161,7 @@ public final class ConfigFile {
         long before = settled;
         settled = YamlFiles.checksum(yaml);
         try {
-            Path copy = YamlFiles.rewrite(file, options.hasSecrets() ? null : replaced, yaml);
+            Path copy = YamlFiles.rewrite(file, options.hasSecrets() ? null : replaced, yaml, options.versionKey());
             if (copy != null) {
                 NixLib.logger().warning(file + " was rewritten, " + copy.getFileName() + " keeps it as it was.");
             }

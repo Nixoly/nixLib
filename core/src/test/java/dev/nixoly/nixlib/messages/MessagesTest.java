@@ -329,6 +329,20 @@ class MessagesTest {
     }
 
     @Test
+    void aNewVersionOfALanguageFileNeedsNoCopy() throws IOException {
+        Messages.builder(plugin).build();
+        Path file = lang.resolve("en.yml");
+        String current = Files.readString(file, StandardCharsets.UTF_8);
+        Files.writeString(file, current.replace("config-version: 0.0.0", "config-version: 0.9.0"), StandardCharsets.UTF_8);
+
+        Messages.builder(plugin).build();
+
+        assertThat(current).contains("config-version: 0.0.0");
+        assertThat(Files.readString(file, StandardCharsets.UTF_8)).isEqualTo(current);
+        assertThat(lang.resolve("en.old.bak")).doesNotExist();
+    }
+
+    @Test
     void languageFilesKeepWhatARewriteDrops() throws IOException {
         Files.createDirectories(lang);
         String own = "# by our translator\nhome:\nset: 4711\n";

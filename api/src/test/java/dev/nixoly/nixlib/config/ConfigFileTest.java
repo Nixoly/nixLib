@@ -212,6 +212,19 @@ class ConfigFileTest {
     }
 
     @Test
+    void aFileOfANewerVersionNeedsNoCopyWhenNothingIsLost() throws IOException {
+        for (SyncOptions options : List.of(SyncOptions.create(), SyncOptions.create().secret("rewards.first.money"))) {
+            Files.writeString(file, "limit: 9\nrewards:\n  first:\n    money: 4711\nconfig-version: 1.2.0\n");
+
+            ConfigFile config = ConfigFile.load(file, TEMPLATE, options);
+
+            assertThat(config.view().getInt("rewards.first.money", 0)).isEqualTo(4711);
+            assertThat(Files.readString(file)).contains("limit: 9", "money: 4711", "combat-time: 15s", "config-version: 1.1.0");
+            assertThat(dir.toFile().list()).containsExactly("config.yml");
+        }
+    }
+
+    @Test
     void savingKeepsWhatWasEditedMeanwhile() throws IOException {
         ConfigFile config = load();
         String edited = Files.readString(file).replace("money: 100", "money: 4711");

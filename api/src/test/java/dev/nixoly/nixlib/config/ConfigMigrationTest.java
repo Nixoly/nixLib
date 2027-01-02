@@ -34,6 +34,30 @@ class ConfigMigrationTest {
         @Path("hello") public String hello = "world";
     }
 
+    @ConfigVersion(2)
+    static final class Bumped extends Config {
+        @Path("hello") public String hello = "world";
+
+        @Override
+        protected void registerMigrations(MigrationRegistry registry) {
+            registry.register(1, 2, ctx -> {
+            });
+        }
+    }
+
+    @Test
+    void aNewVersionAloneNeedsNoCopy(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("p.yml");
+        Files.writeString(file, "config-version: 1\nhello: there\n");
+
+        Bumped bumped = new Bumped();
+        bumped.load(file);
+
+        assertThat(bumped.hello).isEqualTo("there");
+        assertThat(Files.readString(file)).contains("config-version: 2", "hello: there");
+        assertThat(dir.toFile().list()).containsExactly("p.yml");
+    }
+
     @Test
     void chainedMigrationApplied(@TempDir java.nio.file.Path dir) throws Exception {
         java.nio.file.Path file = dir.resolve("p.yml");

@@ -259,7 +259,7 @@ public final class Messages {
 
     private void write(Path file, String current, String merged, boolean inUse) {
         try {
-            Path copy = YamlFiles.rewrite(file, current, merged);
+            Path copy = YamlFiles.rewrite(file, current, merged, versionKey);
             if (copy != null && inUse) {
                 plugin.getLogger().warning(file + " was rewritten, " + copy.getFileName() + " keeps it as it was.");
             }

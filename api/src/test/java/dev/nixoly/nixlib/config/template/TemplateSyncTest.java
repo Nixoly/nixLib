@@ -757,6 +757,25 @@ class TemplateSyncTest {
     }
 
     @Test
+    void aNewFileVersionAloneNeedsNoCopy(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("config.yml");
+        for (String own : List.of(CURRENT_FILE.replace("1.0.1", "1.0.0"), CURRENT_FILE.replace("1.0.1", "1.0.2"),
+                CURRENT_FILE.replace("1.0.1", "1.0.0").replace("reset-time: 10, ", ""))) {
+            Files.writeString(file, own.replace("# renewed in May\n", "").replace(" # stricter than the default", ""));
+            List<String> warnings = new ArrayList<>();
+
+            SyncResult result = TemplateSync.synchronizeFile(
+                    new ByteArrayInputStream(TEMPLATE_V101.getBytes(StandardCharsets.UTF_8)), file,
+                    SyncOptions.create().onWarning(warnings::add));
+
+            assertThat(result.mergedData()).containsEntry("license-key", "MY-KEY");
+            assertThat(Files.readString(file)).contains("license-key: MY-KEY", "config-version: 1.0.1");
+            assertThat(dir.toFile().list()).containsExactly("config.yml");
+            assertThat(warnings).isEmpty();
+        }
+    }
+
+    @Test
     void unknownKeysAreReportedWithoutAValueStuckToThem() {
         List<String> warnings = new ArrayList<>();
 

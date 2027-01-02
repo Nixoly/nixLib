@@ -57,7 +57,7 @@ public final class TemplateSync {
                 || !sameValues(merged, current, opts.versionKey())
                 || opts.shouldMergeDuplicateKeys() && hasDuplicateKeys(userYaml);
         if (changed && userYaml != null && opts.hasSecrets() && !userVersion.isOlderThan(templateVersion)
-                && !YamlFiles.keepsValues(migrated, mergedYaml)) {
+                && !YamlFiles.keepsValues(migrated, mergedYaml, opts.versionKey())) {
             opts.warn("the file stays as it is until that is fixed, because no copy may hold its secrets");
             changed = false;
         }
@@ -133,7 +133,7 @@ public final class TemplateSync {
 
         if (userFile != null && (userText == null || result.changed())) {
             try {
-                Path copy = YamlFiles.rewrite(userFile, opts.hasSecrets() ? null : userText, result.mergedYaml());
+                Path copy = YamlFiles.rewrite(userFile, opts.hasSecrets() ? null : userText, result.mergedYaml(), opts.versionKey());
                 if (copy != null) {
                     opts.warn("the file was rewritten, " + copy.getFileName() + " keeps it as it was");
                 }

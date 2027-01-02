@@ -46,8 +46,12 @@ public final class YamlFiles {
     }
 
     public static Path rewrite(Path file, String before, String after) throws IOException {
+        return rewrite(file, before, after, null);
+    }
+
+    public static Path rewrite(Path file, String before, String after, String versionKey) throws IOException {
         Path copy = null;
-        if (before != null && !(keepsValues(before, after) && comments(after).containsAll(comments(before)))) {
+        if (before != null && !(keepsValues(before, after, versionKey) && comments(after).containsAll(comments(before)))) {
             copy = backup(file, "old");
             Files.copy(file, copy, StandardCopyOption.REPLACE_EXISTING);
         }
@@ -56,8 +60,14 @@ public final class YamlFiles {
     }
 
     public static boolean keepsValues(String before, String after) {
+        return keepsValues(before, after, null);
+    }
+
+    public static boolean keepsValues(String before, String after, String versionKey) {
         try {
-            return keeps(YamlReader.readAsWritten(before, true), YamlReader.readAsWritten(after, true));
+            Map<String, Object> own = YamlReader.readAsWritten(before, true);
+            own.remove(versionKey);
+            return keeps(own, YamlReader.readAsWritten(after, true));
         } catch (YAMLException | IllegalStateException unreadable) {
             return false;
         }

@@ -263,7 +263,7 @@ public abstract class Config {
             settled = YamlFiles.checksum(snapshot.text());
             try {
                 String replaced = source == null ? YamlFiles.changedSince(file, before) : source;
-                Path copy = YamlFiles.rewrite(file, replaced, snapshot.text());
+                Path copy = YamlFiles.rewrite(file, replaced, snapshot.text(), versionKey);
                 newestWritten = snapshot.number();
                 if (copy != null) {
                     NixLib.logger().warning(file + " was rewritten, " + copy.getFileName() + " keeps it as it was.");

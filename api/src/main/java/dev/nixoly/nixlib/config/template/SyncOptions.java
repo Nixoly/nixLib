@@ -109,7 +109,7 @@ public final class SyncOptions {
         return migration == null ? userYaml : migration.apply(userYaml, templateYaml);
     }
 
-    String versionKey() { return versionKey; }
+    public String versionKey() { return versionKey; }
 
     boolean shouldDropUnknown() { return dropUnknownKeys; }
 
