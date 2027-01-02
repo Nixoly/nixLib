@@ -28,14 +28,14 @@ class BrigadierLabelsTest {
     private final Map<Plugin, BrigadierLabels> plugins = new LinkedHashMap<>();
     private PaperCommandMap map;
     private Plugin core;
-    private Plugin mist;
+    private Plugin lyra;
 
     @BeforeEach
     void setUp() {
         MockBukkit.mock();
         map = new PaperCommandMap();
         core = plugin("Core");
-        mist = plugin("Mist");
+        lyra = plugin("Lyra");
         map.addVanilla();
     }
 
@@ -57,14 +57,14 @@ class BrigadierLabelsTest {
 
     @Test
     void theFirstPluginKeepsALabelThatTwoPluginsWant() {
-        assertThat(claim(core, "spawn", "mist")).isTrue();
-        assertThat(claim(mist, "spawn", "mist", "hub")).isFalse();
+        assertThat(claim(core, "spawn", "lyra")).isTrue();
+        assertThat(claim(lyra, "spawn", "lyra", "hub")).isFalse();
 
         publish();
         reload();
 
-        assertThat(owners("spawn", "mist", "core:mist")).containsOnly("Core");
-        assertThat(owners("hub", "mist:spawn", "mist:mist")).containsOnly("Mist");
+        assertThat(owners("spawn", "lyra", "core:lyra")).containsOnly("Core");
+        assertThat(owners("hub", "lyra:spawn", "lyra:lyra")).containsOnly("Lyra");
     }
 
     @Test
@@ -72,13 +72,13 @@ class BrigadierLabelsTest {
         claim(core, "shop", "market");
         publish();
 
-        assertThat(claim(mist, "shop", "market", "bazaar")).isFalse();
+        assertThat(claim(lyra, "shop", "market", "bazaar")).isFalse();
         assertThat(owners("shop", "market")).containsOnly("Core");
-        assertThat(owners("bazaar", "mist:shop", "mist:market")).containsOnly("Mist");
+        assertThat(owners("bazaar", "lyra:shop", "lyra:market")).containsOnly("Lyra");
 
         reload();
         assertThat(owners("shop", "market")).containsOnly("Core");
-        assertThat(owners("bazaar", "mist:shop", "mist:market")).containsOnly("Mist");
+        assertThat(owners("bazaar", "lyra:shop", "lyra:market")).containsOnly("Lyra");
     }
 
     @Test
@@ -132,7 +132,7 @@ class BrigadierLabelsTest {
         PlayerMock steve = MockBukkit.getMock().addPlayer();
         plugins.get(core).claim(core, map, new NixCommand(
                 CommandSpec.builder("shop").aliases(List.of("market")).permission("shop.use").build()));
-        claim(mist, "spawn");
+        claim(lyra, "spawn");
         publish();
         map.getKnownCommands().forEach((name, command) -> help.addTopic(new GenericCommandHelpTopic(new Stub(name, ""))));
 
@@ -144,7 +144,7 @@ class BrigadierLabelsTest {
     }
 
     private static List<String> listedIn(HelpMap help, Player player) {
-        return Stream.of("/core:market", "/core:shop", "/market", "/mist:spawn", "/shop", "/spawn")
+        return Stream.of("/core:market", "/core:shop", "/lyra:spawn", "/market", "/shop", "/spawn")
                 .filter(name -> help.getHelpTopic(name).canSee(player)).toList();
     }
 

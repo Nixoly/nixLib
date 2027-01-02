@@ -126,7 +126,7 @@ class YamlWriterTest {
     @Test
     void keepsMiniMessageTagsPlain() {
         LinkedHashMap<String, Object> data = new LinkedHashMap<>();
-        data.put("prefix", "<gray>[<gold>MistBox</gold>]</gray> ");
+        data.put("prefix", "<gray>[<gold>LyraMC</gold>]</gray> ");
         data.put("msg", "<red>Unknown player");
         data.put("hyphen", "well-known - value");
         data.put("colon", "time:12");
@@ -136,7 +136,7 @@ class YamlWriterTest {
         assertThat(yaml).contains("msg: <red>Unknown player\n");
         assertThat(yaml).contains("hyphen: well-known - value\n");
         assertThat(yaml).contains("colon: time:12\n");
-        assertThat(YamlReader.read(yaml).get("prefix")).isEqualTo("<gray>[<gold>MistBox</gold>]</gray> ");
+        assertThat(YamlReader.read(yaml).get("prefix")).isEqualTo("<gray>[<gold>LyraMC</gold>]</gray> ");
     }
 
     @Test
