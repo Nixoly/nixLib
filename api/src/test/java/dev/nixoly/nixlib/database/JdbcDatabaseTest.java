@@ -7,8 +7,10 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -135,6 +137,46 @@ class JdbcDatabaseTest {
 
         assertThat(balance(db, "a")).isEqualTo(100);
         assertThat(balance(db, "b")).isZero();
+    }
+
+    @Test
+    void sqliteKeepsWorkingAfterAFullDisk() {
+        HikariDatabase db = track(new SqliteDatabase(folder.resolve("full.db")));
+        db.execute("CREATE TABLE notes (body TEXT)");
+        long pages = db.queryOne("PRAGMA page_count", rs -> rs.getLong(1)).orElseThrow();
+        db.queryOne("PRAGMA max_page_count = " + (pages + 1), rs -> rs.getLong(1));
+
+        assertThatThrownBy(() -> db.batch("INSERT INTO notes VALUES (?)", notes("x".repeat(20_000))))
+                .hasStackTraceContaining("SQLITE_FULL");
+        db.batch("INSERT INTO notes VALUES (?)", notes("first"));
+        db.batch("INSERT INTO notes VALUES (?)", notes("second"));
+
+        assertThat(db.queryMany("SELECT body FROM notes", rs -> rs.getString(1))).containsExactly("first", "second");
+    }
+
+    @Test
+    void sqliteKeepsWorkingAfterATransactionThatCouldNotStart() throws SQLException {
+        Path file = folder.resolve("busy.db");
+        HikariDatabase db = track(JdbcDatabase.builder(DatabaseType.SQLITE).file(file)
+                .property("transaction_mode", "IMMEDIATE")
+                .property("busy_timeout", "0")
+                .build());
+        db.execute("CREATE TABLE notes (body TEXT)");
+
+        try (Connection other = DriverManager.getConnection("jdbc:sqlite:" + file);
+             Statement lock = other.createStatement()) {
+            lock.execute("BEGIN IMMEDIATE");
+            assertThatThrownBy(() -> db.batch("INSERT INTO notes VALUES (?)", notes("blocked")))
+                    .isInstanceOf(DatabaseException.class);
+            lock.execute("COMMIT");
+        }
+        db.batch("INSERT INTO notes VALUES (?)", notes("first"));
+
+        assertThat(db.queryMany("SELECT body FROM notes", rs -> rs.getString(1))).containsExactly("first");
+    }
+
+    private static List<Object[]> notes(String body) {
+        return List.<Object[]>of(new Object[]{body});
     }
 
     @Test

@@ -87,9 +87,9 @@ public interface Database extends AutoCloseable {
     private <T> T inTransaction(String failure, TransactionCallback<T> work) {
         try (Connection c = borrow()) {
             boolean autoCommit = c.getAutoCommit();
-            c.setAutoCommit(false);
             T result;
             try {
+                c.setAutoCommit(false);
                 result = work.run(c);
                 c.commit();
             } catch (SQLException | RuntimeException | Error e) {
@@ -98,6 +98,9 @@ public interface Database extends AutoCloseable {
                     c.setAutoCommit(autoCommit);
                 } catch (SQLException cleanup) {
                     e.addSuppressed(cleanup);
+                    if (this instanceof HikariDatabase pool) {
+                        pool.ds.evictConnection(c);
+                    }
                 }
                 throw e;
             }
