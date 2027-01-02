@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 public final class ConfigView {
@@ -71,10 +72,10 @@ public final class ConfigView {
         if (raw == null) {
             return fallback;
         }
-        if (raw instanceof Number seconds) {
-            return Duration.ofMillis(Math.round(seconds.doubleValue() * 1000D));
-        }
-        return TimeUtils.tryParse(String.valueOf(raw)).orElse(fallback);
+        Optional<Duration> written = raw instanceof Number ? Optional.empty() : TimeUtils.tryParse(String.valueOf(raw));
+        return written.orElseGet(() -> TypeCoercion.coerce(raw, Double.class)
+                .map(seconds -> Duration.ofMillis(Math.round((Double) seconds * 1000D)))
+                .orElse(fallback));
     }
 
     public List<String> getStringList(String path) {

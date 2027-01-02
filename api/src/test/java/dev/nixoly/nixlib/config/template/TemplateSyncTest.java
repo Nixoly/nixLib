@@ -674,4 +674,94 @@ class TemplateSyncTest {
             assertThat(files).containsExactly(file);
         }
     }
+
+    @Test
+    void textOptionsKeepNumbersAsWritten() {
+        String template = """
+                version: "1.21"
+                token: changeme
+                contact: none
+                colors:
+                  - "red"
+                rate: 0.5
+                config-version: 1.0.0
+                """;
+        String userYaml = """
+                version: 1.20
+                token: 12e4567
+                contact: +905551234567
+                colors: [0xFF5555, 7]
+                rate: 1e3
+                config-version: 1.0.0
+                """;
+
+        SyncResult result = TemplateSync.synchronize(template, userYaml, SyncOptions.create());
+
+        assertThat(result.changed()).isFalse();
+        assertThat(result.mergedData())
+                .containsEntry("version", "1.20")
+                .containsEntry("token", "12e4567")
+                .containsEntry("contact", "+905551234567")
+                .containsEntry("colors", List.of("0xFF5555", 7))
+                .containsEntry("rate", 1000.0);
+    }
+
+    @Test
+    void addingAKeyDoesNotRewordTheOtherValues() {
+        String template = """
+                limit: 3
+                ratio: 0.5
+                enabled: false
+                sizes: [1]
+                added: true
+                config-version: 1.0.0
+                """;
+        String userYaml = """
+                limit: 0x10
+                ratio: 1e3
+                enabled: yes
+                sizes: [1_000, 2]
+                config-version: 1.0.0
+                """;
+
+        SyncResult result = TemplateSync.synchronize(template, userYaml, SyncOptions.create());
+
+        assertThat(result.mergedYaml()).contains("limit: 0x10\n", "ratio: 1e3\n", "enabled: yes\n", "- 1_000\n", "added: true\n");
+        assertThat(result.mergedData()).containsEntry("limit", 16).containsEntry("ratio", 1000.0)
+                .containsEntry("enabled", true).containsEntry("sizes", List.of(1000, 2));
+    }
+
+    @Test
+    void versionTenIsNewerThanVersionNine() {
+        SyncResult result = TemplateSync.synchronize("config-version: 1.10\n", "config-version: 1.9\n", SyncOptions.create());
+
+        assertThat(result.isUserBehind()).isTrue();
+        assertThat(result.bundledVersion()).hasToString("1.10.0");
+    }
+
+    @Test
+    void droppedValuesStayInACopyNextToTheFile(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("config.yml");
+        String own = CURRENT_FILE + "retired-key: 42\n";
+        Files.writeString(file, own);
+        List<String> warnings = new ArrayList<>();
+
+        SyncResult result = TemplateSync.synchronizeFile(
+                new ByteArrayInputStream(TEMPLATE_V101.getBytes(StandardCharsets.UTF_8)), file,
+                SyncOptions.create().onWarning(warnings::add));
+
+        assertThat(result.mergedData()).doesNotContainKey("retired-key");
+        assertThat(Files.readString(file)).doesNotContain("retired-key");
+        assertThat(dir.resolve("config.old.bak")).hasContent(own);
+        assertThat(warnings).anyMatch(w -> w.contains("config.old.bak"));
+    }
+
+    @Test
+    void unknownKeysAreReportedWithoutAValueStuckToThem() {
+        List<String> warnings = new ArrayList<>();
+
+        TemplateSync.synchronize("name: server\n", "{password:hunter2, 'a:b': 1}", SyncOptions.create().onWarning(warnings::add));
+
+        assertThat(warnings).contains("dropping unknown key: password", "dropping unknown key: a:b");
+    }
 }

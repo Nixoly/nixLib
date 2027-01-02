@@ -4,6 +4,7 @@ import be.seeseemelk.mockbukkit.MockBukkit;
 import be.seeseemelk.mockbukkit.MockPlugin;
 import be.seeseemelk.mockbukkit.ServerMock;
 import dev.nixoly.nixlib.NixLib;
+import dev.nixoly.nixlib.config.template.SyncOptions;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -160,5 +161,39 @@ class ConfigWatcherTest {
 
     private static void write(Path file, String text) throws Exception {
         Files.writeString(file, text, StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void missingAndEmptyFilesAreLeftToTheEditor() throws Exception {
+        Path file = dir.resolve("config.yml");
+        write(file, "config-version: 1\nvalue: 5\nname: beta\n");
+        ConfigFile config = ConfigFile.load(file, "config-version: 1\nvalue: 1\nname: alpha\n", SyncOptions.create());
+        watcher.watch(config);
+
+        write(file, "");
+        await(() -> false, 600);
+        assertThat(read(file)).isEmpty();
+        Files.delete(file);
+        await(() -> false, 600);
+        assertThat(dir.toFile().list()).isEmpty();
+        assertThat(config.view().getInt("value", 0)).isEqualTo(5);
+
+        write(file, "config-version: 1\nvalue: 7\nname: beta\n");
+        assertThat(await(() -> config.view().getInt("value", 0) == 7)).isTrue();
+    }
+
+    @Test
+    void reloadThatCannotStartDoesNotStopTheWatcher() throws Exception {
+        Path file = dir.resolve("config.yml");
+        ConfigFile config = ConfigFile.load(file, "config-version: 1\nvalue: 1\n", SyncOptions.create());
+        watcher.watch(config);
+
+        NixLib.shutdown();
+        write(file, "config-version: 1\nvalue: 2\n");
+        await(() -> false, 600);
+        NixLib.bootstrap(plugin);
+        write(file, "config-version: 1\nvalue: 3\n");
+
+        assertThat(await(() -> config.view().getInt("value", 0) == 3)).isTrue();
     }
 }

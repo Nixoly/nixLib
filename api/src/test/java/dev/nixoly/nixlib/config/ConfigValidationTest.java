@@ -83,4 +83,32 @@ class ConfigValidationTest {
         assertThat(s.ident).isEqualTo("zeta");
         assertThat(s.warnings()).isEmpty();
     }
+
+    @Test
+    void warningsNeverQuoteTheRejectedValue(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("v.yml");
+        Files.writeString(file, "config-version: 1\nlimit: 4711\nname: ok\nmode: hunter2\nident: Hunter2\n");
+
+        Sample s = new Sample();
+        s.load(file);
+
+        assertThat(s.warnings()).hasSize(3)
+                .noneMatch(w -> w.contains("4711") || w.contains("unter2"))
+                .anyMatch(w -> w.contains("mode") && w.contains("easy,hard"));
+    }
+
+    @Test
+    void rangeRejectsNotANumber(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("v.yml");
+        Files.writeString(file, "ratio: .nan\n");
+
+        Ratio r = new Ratio();
+        r.load(file);
+
+        assertThat(r.ratio).isEqualTo(0.5);
+    }
+
+    static final class Ratio extends Config {
+        @Path("ratio") @Range(min = 0, max = 1) public double ratio = 0.5;
+    }
 }

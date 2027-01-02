@@ -1,6 +1,7 @@
 package dev.nixoly.nixlib.config;
 
 import dev.nixoly.nixlib.config.annotations.Path;
+import dev.nixoly.nixlib.config.migration.MigrationRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -64,5 +65,46 @@ class ConfigCoercionTest {
         new Sample().load(file);
 
         assertThat(Files.getLastModifiedTime(file).toMillis()).isEqualTo(1_000L);
+    }
+
+    static final class Written extends Config {
+        @Path("version") public String version = "1.21";
+        @Path("names") public Map<String, List<String>> names = Map.of();
+        @Path("toggle") public Toggle toggle = Toggle.ON;
+        @Path("limit") public int limit = 5;
+        @Path("extra") public Map<String, Object> extra = Map.of();
+
+        @Override
+        protected void registerMigrations(MigrationRegistry registry) {
+            registry.register(0, 1, ctx -> ctx.set("limit", (Integer) ctx.get("limit") + 1));
+        }
+    }
+
+    enum Toggle { ON, OFF }
+
+    @Test
+    void textFieldsKeepNumbersAsWritten(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("config.yml");
+        Files.writeString(file, """
+                config-version: 0
+                version: 1.20
+                names:
+                  a: [1e3, +90555]
+                toggle: off
+                limit: 0x10
+                extra:
+                  list: [1e3, yes]
+                """);
+
+        Written s = new Written();
+        s.load(file);
+
+        assertThat(s.version).isEqualTo("1.20");
+        assertThat(s.names).containsEntry("a", List.of("1e3", "+90555"));
+        assertThat(s.toggle).isEqualTo(Toggle.OFF);
+        assertThat(s.limit).isEqualTo(17);
+        assertThat(s.extra).containsEntry("list", List.of(1000.0, true));
+        assertThat(s.warnings()).isEmpty();
+        assertThat(Files.readString(file)).contains("version: \"1.20\"", "- \"1e3\"");
     }
 }

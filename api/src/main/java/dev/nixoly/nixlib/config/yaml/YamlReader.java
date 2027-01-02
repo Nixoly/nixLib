@@ -6,6 +6,7 @@ import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.Mark;
 import org.yaml.snakeyaml.error.MarkedYAMLException;
+import org.yaml.snakeyaml.error.YAMLException;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
@@ -15,8 +16,9 @@ import org.yaml.snakeyaml.nodes.Tag;
 import org.yaml.snakeyaml.representer.Representer;
 import org.yaml.snakeyaml.resolver.Resolver;
 
+import java.io.IOException;
 import java.io.Reader;
-import java.io.StringReader;
+import java.io.StringWriter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,14 +29,14 @@ public final class YamlReader {
 
     private YamlReader() {}
 
-    private static Yaml yaml(boolean mergeDuplicates) {
+    private static Yaml yaml(boolean mergeDuplicates, boolean asWritten) {
         LoaderOptions options = new LoaderOptions();
         options.setMaxAliasesForCollections(64);
         options.setCodePointLimit(Integer.MAX_VALUE);
         options.setAllowDuplicateKeys(mergeDuplicates);
         SafeConstructor constructor = mergeDuplicates
-                ? new MergingConstructor(options)
-                : new ConfigConstructor(options);
+                ? new MergingConstructor(options, asWritten)
+                : new ConfigConstructor(options, asWritten);
         DumperOptions dumper = new DumperOptions();
         return new Yaml(constructor, new Representer(dumper), dumper, options, new ConfigResolver());
     }
@@ -43,32 +45,61 @@ public final class YamlReader {
         if (yamlString == null || yamlString.isBlank()) {
             return new LinkedHashMap<>();
         }
-        return read(new StringReader(yamlString));
+        return readWith(yamlString, yaml(false, false));
     }
 
     public static Map<String, Object> read(Reader reader) {
-        return readWith(reader, yaml(false));
+        return read(textOf(reader));
     }
 
     public static Map<String, Object> readMergingDuplicates(String yamlString) {
         if (yamlString == null || yamlString.isBlank()) {
             return new LinkedHashMap<>();
         }
-        return readMergingDuplicates(new StringReader(yamlString));
+        return readWith(yamlString, yaml(true, false));
     }
 
     public static Map<String, Object> readMergingDuplicates(Reader reader) {
-        return readWith(reader, yaml(true));
+        return readMergingDuplicates(textOf(reader));
+    }
+
+    public static Map<String, Object> readAsWritten(String yamlString, boolean mergeDuplicates) {
+        if (yamlString == null || yamlString.isBlank()) {
+            return new LinkedHashMap<>();
+        }
+        return readWith(yamlString, yaml(mergeDuplicates, true));
+    }
+
+    public static Map<String, Object> readAsWritten(Reader reader, boolean mergeDuplicates) {
+        return readAsWritten(textOf(reader), mergeDuplicates);
     }
 
     /** Where a yaml error is, such as {@code " at line 4, column 9"}, without quoting the file. Empty when the error has no position. */
     public static String position(RuntimeException error) {
-        Mark mark = error instanceof MarkedYAMLException marked ? marked.getProblemMark() : null;
+        return error instanceof MarkedYAMLException marked ? position(marked.getProblemMark()) : "";
+    }
+
+    static String position(Mark mark) {
         return mark == null ? "" : " at line " + (mark.getLine() + 1) + ", column " + (mark.getColumn() + 1);
     }
 
-    private static Map<String, Object> readWith(Reader reader, Yaml yaml) {
-        Object loaded = yaml.load(reader);
+    private static String textOf(Reader reader) {
+        StringWriter text = new StringWriter();
+        try {
+            reader.transferTo(text);
+        } catch (IOException e) {
+            throw new YAMLException(e);
+        }
+        return text.toString();
+    }
+
+    private static Map<String, Object> readWith(String text, Yaml yaml) {
+        Object loaded;
+        try {
+            loaded = yaml.load(text);
+        } catch (RuntimeException e) {
+            throw YamlSyntaxException.of(e, text);
+        }
         if (loaded == null) {
             return new LinkedHashMap<>();
         }
@@ -85,7 +116,7 @@ public final class YamlReader {
     private static final class ConfigResolver extends Resolver {
 
         private static final Pattern DECIMAL_OR_HEX_INT =
-                Pattern.compile("^(?:[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x[0-9a-fA-F_]+)$");
+                Pattern.compile("^(?:[-+]?(?:0|[1-9][0-9_]*)|[-+]?0x_*[0-9a-fA-F][0-9a-fA-F_]*)$");
         private static final Pattern PLAIN_FLOAT = Pattern.compile(
                 "^(?:[-+]?(?:[0-9][0-9_]*)?\\.[0-9][0-9_]*(?:[eE][-+]?[0-9]+)?"
                         + "|[-+]?[0-9][0-9_]*(?:\\.[0-9_]*)?[eE][-+]?[0-9]+"
@@ -104,8 +135,22 @@ public final class YamlReader {
 
     private static class ConfigConstructor extends SafeConstructor {
 
-        ConfigConstructor(LoaderOptions options) {
+        private final boolean asWritten;
+
+        ConfigConstructor(LoaderOptions options, boolean asWritten) {
             super(options);
+            this.asWritten = asWritten;
+        }
+
+        @Override
+        protected Object constructObject(Node node) {
+            rejectRecursion(node);
+            Object value = super.constructObject(node);
+            if (asWritten && value != null && node instanceof ScalarNode scalar && scalar.isPlain()
+                    && !scalar.getValue().equals(value.toString())) {
+                return new PlainScalar(value, scalar.getValue());
+            }
+            return value;
         }
 
         @Override
@@ -115,6 +160,7 @@ public final class YamlReader {
         }
 
         static void stringKeys(Node node) {
+            rejectRecursion(node);
             if (node instanceof SequenceNode sequence) {
                 for (Node item : sequence.getValue()) {
                     stringKeys(item);
@@ -133,12 +179,18 @@ public final class YamlReader {
                 }
             }
         }
+
+        private static void rejectRecursion(Node node) {
+            if (node.isTwoStepsConstruction()) {
+                throw YamlSyntaxException.at(node.getStartMark(), "found a recursive anchor");
+            }
+        }
     }
 
     private static final class MergingConstructor extends ConfigConstructor {
 
-        MergingConstructor(LoaderOptions options) {
-            super(options);
+        MergingConstructor(LoaderOptions options, boolean asWritten) {
+            super(options, asWritten);
         }
 
         @Override

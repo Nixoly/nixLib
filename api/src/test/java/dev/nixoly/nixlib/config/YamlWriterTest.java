@@ -214,4 +214,29 @@ class YamlWriterTest {
         assertThat(yaml).contains("time: \"1:30\"", "code: \"010\"", "date: \"2024-01-01\"");
         assertThat(YamlReader.read(yaml)).isEqualTo(data);
     }
+
+    @Test
+    void everyCharacterCanBeReadBack() {
+        StringBuilder all = new StringBuilder("a");
+        for (int c = 0; c <= Character.MAX_VALUE; c++) {
+            all.append((char) c).append('b');
+        }
+        Map<String, Object> data = Map.of("name", all.toString(), "key\u0080", "\u0090 \uFFFF");
+
+        assertThat(YamlReader.read(YamlWriter.write(data, null))).isEqualTo(data);
+    }
+
+    @Test
+    void enumsAreWrittenByName() {
+        assertThat(YamlWriter.write(Map.of("unit", Unit.METRE), null)).isEqualTo("unit: METRE\n");
+    }
+
+    private enum Unit {
+        METRE;
+
+        @Override
+        public String toString() {
+            return "m";
+        }
+    }
 }

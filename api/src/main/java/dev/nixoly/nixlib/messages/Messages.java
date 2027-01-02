@@ -39,6 +39,7 @@ import java.util.concurrent.ForkJoinPool;
 import java.util.function.BiFunction;
 import java.util.function.BinaryOperator;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -48,6 +49,10 @@ public final class Messages {
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{([A-Za-z0-9_.-]+)}");
     private static final Pattern PERCENT_PLACEHOLDER = Pattern.compile("\\{([A-Za-z0-9_.-]+)}|(%[A-Za-z0-9_.-]+%)");
     private static final Pattern EVENT_TAG = Pattern.compile("(?i)<(?:click|hover|insert(?:ion)?):");
+    private static final Pattern HOOK_TOKEN = Pattern.compile("%[A-Za-z0-9-]+(?:_[^%]*)?%");
+    private static final Pattern ACTIVE_TAG = Pattern.compile("(?i)\\\\*<(?=(?:click|hover|insert(?:ion)?|arg)[:>])");
+    private static final char OWN_TAG = '\u0001';
+    private static final Pattern NAMESPACE = Pattern.compile("(?i)^minecraft:");
     private static final String LOCALE = "{locale}";
     private static final String PREFIX_KEY = "prefix";
     private static final int MAX_CLIENT_LOCALES = 256;
@@ -219,7 +224,7 @@ public final class Messages {
             Map<String, String> before = tables.raw.get(normalize(locale));
             plugin.getLogger().warning(broken.getMessage() + ". " + (before != null ? "The previous texts stay in use until it is fixed."
                     : template != null ? "The default texts are used until it is fixed." : "It is skipped until it is fixed."));
-            return before != null || template == null ? before : flatten(YamlReader.read(template));
+            return before != null || template == null ? before : flatten(YamlReader.readAsWritten(template, false));
         }
     }
 
@@ -235,21 +240,31 @@ public final class Messages {
         try {
             String current = Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : null;
             if (template == null) {
-                return flatten(YamlReader.read(current));
+                return flatten(YamlReader.readAsWritten(current, false));
             }
             SyncResult result = TemplateSync.synchronize(template, current, SyncOptions.create()
                     .versionKey(versionKey)
                     .migrate(migration)
                     .onWarning(inUse ? warning -> plugin.getLogger().warning(folder + "/" + file.getFileName() + ": " + warning) : null));
             if (result.changed()) {
-                YamlFiles.writeAtomically(file, result.mergedYaml());
+                write(file, current, result.mergedYaml(), inUse);
             }
-            return flatten(result.mergedData());
+            return flatten(YamlReader.readAsWritten(result.mergedYaml(), false));
         } catch (IOException e) {
-            throw new ConfigException("could not read or write " + file, e);
+            throw new ConfigException("could not read " + file, e);
         } catch (ConfigException | YAMLException | IllegalStateException e) {
-            String position = e.getCause() instanceof RuntimeException cause ? YamlReader.position(cause) : "";
-            throw new ConfigException(file + ": " + (position.isEmpty() ? e.getMessage() : "invalid yaml" + position), e);
+            throw new ConfigException(file + ": " + e.getMessage(), e);
+        }
+    }
+
+    private void write(Path file, String current, String merged, boolean inUse) {
+        try {
+            Path copy = YamlFiles.rewrite(file, current, merged);
+            if (copy != null && inUse) {
+                plugin.getLogger().warning(file + " was rewritten, " + copy.getFileName() + " keeps it as it was.");
+            }
+        } catch (IOException e) {
+            plugin.getLogger().warning("could not write " + file + " (" + e + "). Its texts are used all the same.");
         }
     }
 
@@ -262,16 +277,37 @@ public final class Messages {
         if (line.template.equals(resolved)) {
             return line.render(values);
         }
+        if (resolved != null && countEvents(resolved) > countEvents(line.template)) {
+            resolved = withoutAddedEvents(line.template, text -> resolver.apply(target, text));
+        }
         return line.parsed != null
                 ? ParsedLine.uncached(ColorUtils.convertLegacy(resolved), line.marked).fill(values)
                 : ColorUtils.translate(resolved);
+    }
+
+    private static long countEvents(String text) {
+        return ACTIVE_TAG.matcher(text).results().count();
+    }
+
+    private static String withoutAddedEvents(String template, UnaryOperator<String> resolver) {
+        StringBuilder asked = new StringBuilder(template.length());
+        Matcher token = HOOK_TOKEN.matcher(template);
+        int copied = 0;
+        while (token.find()) {
+            asked.append(template.substring(copied, token.start()).replace('<', OWN_TAG)).append(token.group());
+            copied = token.end();
+        }
+        asked.append(template.substring(copied).replace('<', OWN_TAG));
+        String answer = resolver.apply(asked.toString());
+        boolean forged = asked.chars().filter(c -> c == OWN_TAG).count() != answer.chars().filter(c -> c == OWN_TAG).count();
+        return forged ? template : ACTIVE_TAG.matcher(answer).replaceAll("\\\\<").replace(OWN_TAG, '<');
     }
 
     private static void playSound(CommandSender target, String spec) {
         if (!(target instanceof Player player) || spec.isBlank()) {
             return;
         }
-        String[] parts = spec.trim().split("[\\s:]+");
+        String[] parts = NAMESPACE.matcher(spec.trim()).replaceFirst("").split("[\\s:]+");
         float volume = parts.length > 1 ? parseFloat(parts[1], 1F) : 1F;
         float pitch = parts.length > 2 ? parseFloat(parts[2], 1F) : 1F;
         SoundUtils.playSound(player, parts[0], volume, pitch);
@@ -287,7 +323,10 @@ public final class Messages {
 
     private Entry find(CommandSender target, String key) {
         Tables current = tables;
-        Object client = language != null ? language.get() : target instanceof Player player ? player.locale() : Locale.ROOT;
+        Object client = language != null ? language.get() : target instanceof Player player ? player.locale() : null;
+        if (client == null) {
+            client = Locale.ROOT;
+        }
         List<Map<String, Entry>> chain = current.byClient.get(client);
         if (chain == null) {
             chain = chain(current.byName, client);

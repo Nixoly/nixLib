@@ -1,9 +1,12 @@
 package dev.nixoly.nixlib.config;
 
 import dev.nixoly.nixlib.config.template.SyncOptions;
+import org.assertj.core.util.Throwables;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -117,11 +120,12 @@ class ConfigFileTest {
 
     @Test
     void unusableValuesUseTheFallback() {
-        ConfigView view = new ConfigView(Map.of("limit", "many", "unit", "seconds", "delay", 1.5));
+        ConfigView view = new ConfigView(Map.of("limit", "many", "unit", "seconds", "delay", 1.5, "pause", "2.50"));
 
         assertThat(view.getInt("limit", 4)).isEqualTo(4);
         assertThat(view.getEnum("unit", TimeUnit.DAYS)).isEqualTo(TimeUnit.SECONDS);
         assertThat(view.getDuration("delay", Duration.ZERO)).isEqualTo(Duration.ofMillis(1500));
+        assertThat(view.getDuration("pause", Duration.ZERO)).isEqualTo(Duration.ofMillis(2500));
         assertThat(view.section("limit").isEmpty()).isTrue();
     }
 
@@ -164,9 +168,109 @@ class ConfigFileTest {
                 .doesNotContain("4711");
 
         Files.writeString(file, "limit: 1\nmoney: *4711\n");
-        assertThatThrownBy(config::reload).hasMessageContaining("line 2").hasMessageNotContaining("4711")
-                .hasRootCauseInstanceOf(ConfigException.class);
+        assertThatThrownBy(config::reload).hasMessageContaining("line 2")
+                .satisfies(error -> assertThat(Throwables.getStackTrace(error)).doesNotContain("4711"));
         assertThat(ConfigFile.load(file, TEMPLATE, options).view().getInt("limit", 0)).isEqualTo(3);
         assertThat(dir.resolve("config.broken.bak")).doesNotExist();
+    }
+
+    @Test
+    void errorsNameFileLineAndProblem() throws IOException {
+        ConfigFile config = load();
+        Files.writeString(file, "limit: 1\npassword: hunter2: x\n");
+
+        assertThatThrownBy(config::reload).isInstanceOf(ConfigException.class)
+                .hasMessage(file + ": invalid yaml in user config: mapping values are not allowed here at line 2, column 18");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "combat-time: 15s\nlimit: 3\nworlds:\n  - spawn\nrewards:\nfirst:\n  money: 4711\nconfig-version: 1.1.0\n",
+            "combat-time: 15s\nlimit: 3\nworlds: lobby, arena\nrewards:\n  first:\n    money: 100\nconfig-version: 1.1.0\n",
+            "combat-time: 15s\nlimt: 9\nworlds:\n  - spawn\nrewards:\n  first:\n    money: 100\nconfig-version: 1.1.0\n",
+            "# agreed with the staff\ncombat-time: 15s\nlimit: 3\nworlds:\n  - spawn\nconfig-version: 1.1.0\n",
+            "\uFEFF# agreed with the staff\ncombat-time: 15s\nlimit: 3\nworlds:\n  - spawn\nconfig-version: 1.1.0\n",
+            "combat-time: 15s\nlimit: 9\nlimits: 4\nworlds:\n  - spawn\nrewards:\n  first:\n    money: 100\nconfig-version: 1.2.0\n"
+    })
+    void whatARewriteWouldLoseStaysInACopy(String own) throws IOException {
+        Files.writeString(file, own);
+
+        load();
+
+        assertThat(Files.readString(file)).isNotEqualTo(own);
+        assertThat(dir.resolve("config.old.bak")).hasContent(own);
+    }
+
+    @Test
+    void fillingInAMissingKeyNeedsNoCopy() throws IOException {
+        Files.writeString(file, "limit: 9\nworlds: [0x10, yes]\nconfig-version: 1.1.0\n");
+
+        load();
+
+        assertThat(Files.readString(file)).contains("limit: 9", "combat-time: 15s", "- 0x10", "- yes");
+        assertThat(dir.toFile().list()).containsExactly("config.yml");
+    }
+
+    @Test
+    void savingKeepsWhatWasEditedMeanwhile() throws IOException {
+        ConfigFile config = load();
+        String edited = Files.readString(file).replace("money: 100", "money: 4711");
+        Files.writeString(file, edited);
+
+        config.set("limit", 5);
+        config.save();
+
+        assertThat(Files.readString(file)).contains("limit: 5", "money: 100");
+        assertThat(dir.resolve("config.old.bak")).hasContent(edited);
+
+        Files.writeString(file, "limit: [oops\n");
+        config.save();
+        assertThat(dir.resolve("config.old.bak")).hasContent("limit: [oops\n");
+    }
+
+    @Test
+    void filesWithSecretsAreLeftAloneInsteadOfLosingAValue() throws IOException {
+        SyncOptions options = SyncOptions.create().secret("rewards.first.money");
+        String own = "limit: 9\nrewards:\nfirst:\n  money: 4711\nconfig-version: 1.1.0\n";
+        Files.writeString(file, own);
+
+        ConfigFile config = ConfigFile.load(file, TEMPLATE, options);
+
+        assertThat(config.view().getInt("limit", 0)).isEqualTo(9);
+        assertThat(config.view().getInt("rewards.first.money", 0)).isEqualTo(100);
+        assertThat(Files.readString(file)).isEqualTo(own);
+
+        Files.writeString(file, own.replace("4711", "4712"));
+        assertThatThrownBy(config::save).isInstanceOf(ConfigException.class).hasMessageContaining("reload");
+        assertThat(Files.readString(file)).contains("4712");
+        assertThat(dir.toFile().list()).containsExactly("config.yml");
+    }
+
+    @Test
+    void aMigrationMayRewriteAFileWithSecrets() throws IOException {
+        SyncOptions options = SyncOptions.create().secret("rewards.first.money")
+                .migrate((user, template) -> user.replace("world: lobby", "worlds: [lobby]"));
+        Files.writeString(file, "world: lobby\nlimit: 9\nconfig-version: 1.1.0\n");
+
+        ConfigFile config = ConfigFile.load(file, TEMPLATE, options);
+
+        assertThat(config.view().getStringList("worlds")).containsExactly("lobby");
+        assertThat(Files.readString(file)).contains("- lobby", "limit: 9", "combat-time: 15s");
+    }
+
+    @Test
+    void valuesAreUsedEvenWhenTheFileCannotBeRewritten() throws IOException {
+        Path unwritable = dir.resolve("c".repeat(240) + ".yml");
+        Files.writeString(unwritable, "limit: 9\nconfig-version: 1.1.0\n");
+
+        ConfigFile config = ConfigFile.load(unwritable, TEMPLATE, SyncOptions.create());
+
+        assertThat(config.view().getInt("limit", 0)).isEqualTo(9);
+        assertThat(config.view().getString("combat-time", "")).isEqualTo("15s");
+        assertThat(config.reload().getInt("limit", 0)).isEqualTo(9);
+        assertThatThrownBy(config::save).isInstanceOf(ConfigException.class);
+
+        Path missing = dir.resolve("m".repeat(240) + ".yml");
+        assertThat(ConfigFile.load(missing, TEMPLATE, SyncOptions.create()).view().getInt("limit", 0)).isEqualTo(3);
     }
 }

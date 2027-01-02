@@ -1,5 +1,7 @@
 package dev.nixoly.nixlib.config;
 
+import dev.nixoly.nixlib.config.yaml.PlainScalar;
+
 import java.lang.reflect.Array;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
@@ -20,6 +22,10 @@ public final class TypeCoercion {
 
     public static Optional<Object> coerce(Object value, Class<?> target) {
         if (value == null) return Optional.empty();
+        if (value instanceof PlainScalar scalar) {
+            Optional<Object> text = target == String.class || target.isEnum() ? coerce(scalar.text(), target) : Optional.empty();
+            return text.isPresent() ? text : coerce(scalar.value(), target);
+        }
         if (target.isInstance(value)) return Optional.of(value);
 
         if (target == String.class) {

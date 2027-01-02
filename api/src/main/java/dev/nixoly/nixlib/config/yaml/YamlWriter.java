@@ -4,6 +4,7 @@ import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.YAMLException;
+import org.yaml.snakeyaml.reader.StreamReader;
 
 import java.util.Collection;
 import java.util.List;
@@ -116,13 +117,14 @@ public final class YamlWriter {
 
     private String renderScalar(Object value, boolean flow) {
         if (value == null) return "null";
+        if (value instanceof PlainScalar scalar) return scalar.text();
         if (value instanceof Double || value instanceof Float) {
             return renderFloating(((Number) value).doubleValue(), value.toString());
         }
         if (value instanceof Boolean || value instanceof Number) {
             return value.toString();
         }
-        String s = value.toString();
+        String s = value instanceof Enum<?> constant ? constant.name() : value.toString();
         return needsQuoting(s, flow) ? quote(s) : s;
     }
 
@@ -134,10 +136,7 @@ public final class YamlWriter {
 
     private boolean needsQuoting(String s, boolean flow) {
         if (s.isEmpty()) return true;
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c < 0x20 || c == 0x7f || c == '\u0085' || c == ' ' || c == ' ' || c == '﻿') return true;
-        }
+        if (s.codePoints().anyMatch(YamlWriter::needsEscape)) return true;
         if (isObviouslyPlain(s)) return false;
         return !readsBackAsPlain(s, flow);
     }
@@ -175,8 +174,7 @@ public final class YamlWriter {
     private static String quote(String s) {
         StringBuilder sb = new StringBuilder(s.length() + 2);
         sb.append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
+        s.codePoints().forEach(c -> {
             switch (c) {
                 case '\\' -> sb.append("\\\\");
                 case '"' -> sb.append("\\\"");
@@ -185,18 +183,20 @@ public final class YamlWriter {
                 case '\t' -> sb.append("\\t");
                 case '\0' -> sb.append("\\0");
                 default -> {
-                    if (c < 0x20 || c == 0x7f) {
-                        sb.append(String.format(Locale.ROOT, "\\x%02x", (int) c));
-                    } else if (c == '\u0085' || c == ' ' || c == ' ' || c == '﻿') {
-                        sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                    if (needsEscape(c)) {
+                        sb.append(String.format(Locale.ROOT, c < 0x80 ? "\\x%02x" : "\\u%04x", c));
                     } else {
-                        sb.append(c);
+                        sb.appendCodePoint(c);
                     }
                 }
             }
-        }
+        });
         sb.append('"');
         return sb.toString();
+    }
+
+    private static boolean needsEscape(int c) {
+        return c < 0x20 || c == 0x85 || c == 0x2028 || c == 0x2029 || c == 0xfeff || !StreamReader.isPrintable(c);
     }
 
     private static String escapeKey(String key) {

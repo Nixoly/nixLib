@@ -1,6 +1,7 @@
 package dev.nixoly.nixlib.config.template;
 
 import dev.nixoly.nixlib.config.ConfigException;
+import dev.nixoly.nixlib.config.yaml.PlainScalar;
 import dev.nixoly.nixlib.config.yaml.YamlFiles;
 import dev.nixoly.nixlib.config.yaml.YamlReader;
 import dev.nixoly.nixlib.config.yaml.YamlWriter;
@@ -19,6 +20,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 public final class TemplateSync {
 
@@ -36,11 +38,9 @@ public final class TemplateSync {
 
         SemanticVersion templateVersion = readVersion(template, opts.versionKey());
         SemanticVersion userVersion = readVersion(user, opts.versionKey());
-        if (userYaml != null && !userYaml.isBlank()) {
-            String migrated = opts.migrated(userYaml, templateYaml);
-            if (!userYaml.equals(migrated)) {
-                user = parse("migrated user config", migrated, opts);
-            }
+        String migrated = userYaml == null || userYaml.isBlank() ? userYaml : opts.migrated(userYaml, templateYaml);
+        if (!Objects.equals(userYaml, migrated)) {
+            user = parse("migrated user config", migrated, opts);
         }
 
         Map<String, Object> merged = mergeMap(template, user, "", opts);
@@ -56,7 +56,13 @@ public final class TemplateSync {
                 || !userVersion.equals(templateVersion)
                 || !sameValues(merged, current, opts.versionKey())
                 || opts.shouldMergeDuplicateKeys() && hasDuplicateKeys(userYaml);
-        return new SyncResult(mergedYaml, merged, changed, templateVersion, userVersion);
+        if (changed && userYaml != null && opts.hasSecrets() && !userVersion.isOlderThan(templateVersion)
+                && !YamlFiles.keepsValues(migrated, mergedYaml)) {
+            opts.warn("the file stays as it is until that is fixed, because no copy may hold its secrets");
+            changed = false;
+        }
+        Map<String, Object> data = asStringMap((Map<?, ?>) PlainScalar.resolve(merged, template));
+        return new SyncResult(mergedYaml, data, changed, templateVersion, userVersion);
     }
 
     private static boolean sameValues(Map<String, Object> merged, Map<String, Object> current, String versionKey) {
@@ -97,11 +103,8 @@ public final class TemplateSync {
 
     private static Map<String, Object> parse(String source, String yaml, SyncOptions options) {
         try {
-            return options.shouldMergeDuplicateKeys() ? YamlReader.readMergingDuplicates(yaml) : YamlReader.read(yaml);
+            return YamlReader.readAsWritten(yaml, options.shouldMergeDuplicateKeys());
         } catch (YAMLException | IllegalStateException e) {
-            if (options.hasSecrets()) {
-                throw new ConfigException("invalid yaml in " + source + YamlReader.position(e));
-            }
             throw new ConfigException("invalid yaml in " + source + ": " + e.getMessage(), e);
         }
     }
@@ -110,6 +113,7 @@ public final class TemplateSync {
         if (templateStream == null) {
             throw new ConfigException("template stream is null");
         }
+        SyncOptions opts = options == null ? SyncOptions.create() : options;
         String templateText = readAll(templateStream);
         String userText = null;
         try {
@@ -122,14 +126,17 @@ public final class TemplateSync {
 
         SyncResult result;
         try {
-            result = synchronize(templateText, userText, options);
+            result = synchronize(templateText, userText, opts);
         } catch (ConfigException e) {
             throw new ConfigException(userFile + ": " + e.getMessage(), e);
         }
 
         if (userFile != null && (userText == null || result.changed())) {
             try {
-                YamlFiles.writeAtomically(userFile, result.mergedYaml());
+                Path copy = YamlFiles.rewrite(userFile, opts.hasSecrets() ? null : userText, result.mergedYaml());
+                if (copy != null) {
+                    opts.warn("the file was rewritten, " + copy.getFileName() + " keeps it as it was");
+                }
             } catch (IOException e) {
                 throw new ConfigException("failed to write merged config to " + userFile, e);
             }
@@ -272,8 +279,8 @@ public final class TemplateSync {
                 if (userKey.equals(opts.versionKey()) || template.containsKey(userKey)) {
                     continue;
                 }
-                String path = prefix.isEmpty() ? userKey : prefix + "." + userKey;
-                opts.warn("dropping unknown key: " + path);
+                String name = user.get(userKey) == null ? userKey.split(":", 2)[0] : userKey;
+                opts.warn("dropping unknown key: " + (prefix.isEmpty() ? name : prefix + "." + name));
             }
         }
 

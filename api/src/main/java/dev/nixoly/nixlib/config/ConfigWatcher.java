@@ -168,11 +168,12 @@ public final class ConfigWatcher implements AutoCloseable {
             it.remove();
             Target target = entry.getKey();
             long seen = fingerprint(target);
-            if (seen == target.known() || seen == target.loading) {
+            boolean halfWritten = target.settled != null && seen <= 0L;
+            if (halfWritten || seen == target.known() || seen == target.loading) {
                 continue;
             }
             target.loading = seen;
-            target.reload.get().whenComplete((ignored, error) -> {
+            reload(target).whenComplete((ignored, error) -> {
                 if (error != null) {
                     plugin.getLogger().log(Level.WARNING, "Reloading " + target.path.getFileName()
                             + " failed, keeping the previous values: " + Futures.unwrap(error).getMessage());
@@ -180,6 +181,14 @@ public final class ConfigWatcher implements AutoCloseable {
                 target.fingerprint = error == null && target.settled == null ? fingerprint(target) : seen;
                 target.loading = NOTHING;
             });
+        }
+    }
+
+    private static CompletableFuture<?> reload(Target target) {
+        try {
+            return target.reload.get();
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
         }
     }
 

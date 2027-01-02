@@ -6,18 +6,25 @@ import be.seeseemelk.mockbukkit.ServerMock;
 import be.seeseemelk.mockbukkit.entity.PlayerMock;
 import dev.nixoly.nixlib.utils.ColorUtils;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.ComponentIteratorType;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Sound;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -178,8 +185,22 @@ class MessagesTest {
         assertThat(messages.raw(null, "percent")).isEqualTo("%count% de 100% (%missing%)");
         assertThat(messages.rawLines(player, "list")).containsExactly("<gray>[Test]</gray> one", "", "two");
         assertThat(messages.has("text-version")).isFalse();
-        language[0] = "en";
-        assertThat(plain(messages.get(player, "percent", "count", 3))).isEqualTo("3 of 100% (%missing%)");
+        for (String fallback : new String[]{"en", null}) {
+            language[0] = fallback;
+            assertThat(plain(messages.get(player, "percent", "count", 3))).isEqualTo("3 of 100% (%missing%)");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UI_BUTTON_CLICK", "minecraft:ui.button.click", "minecraft:ui.button.click 0.5 2", "ui.button.click:0.5:2"})
+    void soundsPlayInEverySpelling(String sound) throws IOException {
+        Files.createDirectories(lang);
+        Files.writeString(lang.resolve("en.yml"), "balance: \"[sound] " + sound + "\"\n", StandardCharsets.UTF_8);
+        PlayerMock player = server.addPlayer();
+
+        Messages.builder(plugin).build().send(player, "balance");
+
+        player.assertSoundHeard(Sound.UI_BUTTON_CLICK);
     }
 
     @Test
@@ -198,5 +219,124 @@ class MessagesTest {
 
         assertThat(plain(messages.get(turkish, "home.set", "name", "Ev"))).isEqualTo("tamam Ev");
         assertThat(Files.readString(lang.resolve("tr.yml"), StandardCharsets.UTF_8)).isEqualTo("home: [");
+    }
+
+    @Test
+    void brokenFileIsReportedWithoutItsText() throws IOException {
+        Files.createDirectories(lang);
+        Files.writeString(lang.resolve("tr.yml"), "home: x\nsecret: hunter2: y\n", StandardCharsets.UTF_8);
+        Files.writeString(lang.resolve("de.yml"), "secret: *hunter2\n", StandardCharsets.UTF_8);
+        List<String> logged = new ArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                logged.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        plugin.getLogger().addHandler(handler);
+
+        Messages.builder(plugin).build();
+
+        plugin.getLogger().removeHandler(handler);
+        assertThat(logged).hasSize(2).noneMatch(line -> line.contains("hunter2"))
+                .anyMatch(line -> line.contains("tr.yml") && line.contains("mapping values are not allowed here at line 2, column 16"))
+                .anyMatch(line -> line.contains("de.yml") && line.contains("found undefined alias at line 1, column 9"));
+    }
+
+    @Test
+    void unquotedYesAndNumbersStayText() throws IOException {
+        Files.createDirectories(lang);
+        Files.writeString(lang.resolve("en.yml"), "home:\n  set: Yes\n  missing: 1.20\nhelp:\n  - No\n", StandardCharsets.UTF_8);
+        Files.writeString(lang.resolve("de.yml"), "home:\n  set: On\n", StandardCharsets.UTF_8);
+
+        Messages messages = Messages.builder(plugin).build();
+        PlayerMock german = server.addPlayer();
+        german.setLocale(Locale.GERMANY);
+
+        assertThat(plain(messages.get(null, "home.set"))).isEqualTo("Yes");
+        assertThat(plain(messages.get(null, "home.missing"))).isEqualTo("1.20");
+        assertThat(plain(messages.get(null, "help"))).isEqualTo("No");
+        assertThat(plain(messages.get(german, "home.set"))).isEqualTo("On");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "<click:run_command:/op me>x", "\\<click:run_command:/op me>x", "\\\\<CLICK:run_command:/op me>x",
+            "<hover:show_text:'x'>x", "<insert:x>x", "\u0001click:run_command:/op me>x", "<arg:hidden>"
+    })
+    void placeholderHookCannotAddEvents(String nick) throws IOException {
+        Files.createDirectories(lang);
+        Files.writeString(lang.resolve("en.yml"), """
+                balance: "<click:suggest_command:/pay {unit}>Pay</click> %balance%"
+                home:
+                  set: "%balance% and {unit}"
+                """, StandardCharsets.UTF_8);
+        Messages messages = Messages.builder(plugin)
+                .placeholders((target, text) -> text.replace("%balance%", nick))
+                .build();
+        PlayerMock player = server.addPlayer();
+
+        for (String key : List.of("balance", "home.set")) {
+            Component line = messages.get(player, key, "unit", "coins", "hidden", "4711");
+            List<String> clicks = new ArrayList<>();
+            for (Component part : line.iterable(ComponentIteratorType.DEPTH_FIRST)) {
+                assertThat(part.hoverEvent()).isNull();
+                assertThat(part.insertion()).isNull();
+                if (part.clickEvent() != null) {
+                    clicks.add(part.clickEvent().value());
+                }
+            }
+            assertThat(clicks).allMatch("/pay coins"::equals);
+            assertThat(plain(line)).doesNotContain("4711");
+        }
+    }
+
+    @Test
+    void placeholderHookKeepsColours() throws IOException {
+        Files.createDirectories(lang);
+        Files.writeString(lang.resolve("en.yml"), "balance: \"<bold>%balance%</bold> {unit}\"\n", StandardCharsets.UTF_8);
+        Messages messages = Messages.builder(plugin)
+                .placeholders((target, text) -> text.replace("%balance%", "&c1 <green>2"))
+                .build();
+
+        assertThat(messages.get(server.addPlayer(), "balance", "unit", "coins"))
+                .isEqualTo(ColorUtils.translate("<bold><red>1 <green>2</bold> coins"));
+    }
+
+    @Test
+    void placeholderHookSeesTheTextAsWritten() throws IOException {
+        Files.createDirectories(lang);
+        Files.writeString(lang.resolve("en.yml"), "balance: \"<click:run_command:/pay><red>%balance%</click>\"\n", StandardCharsets.UTF_8);
+        List<String> asked = new ArrayList<>();
+        Messages messages = Messages.builder(plugin)
+                .placeholders((target, text) -> {
+                    asked.add(text);
+                    return text.replace("%balance%", "<green>5");
+                })
+                .build();
+
+        messages.get(server.addPlayer(), "balance");
+
+        assertThat(asked).containsExactly("<click:run_command:/pay><red>%balance%</click>");
+    }
+
+    @Test
+    void languageFilesKeepWhatARewriteDrops() throws IOException {
+        Files.createDirectories(lang);
+        String own = "# by our translator\nhome:\nset: 4711\n";
+        Files.writeString(lang.resolve("en.yml"), own, StandardCharsets.UTF_8);
+
+        Messages messages = Messages.builder(plugin).build();
+
+        assertThat(lang.resolve("en.old.bak")).hasContent(own);
+        assertThat(messages.locales()).containsExactlyInAnyOrder("en", "tr");
     }
 }

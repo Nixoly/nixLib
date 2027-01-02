@@ -5,6 +5,7 @@ import dev.nixoly.nixlib.config.migration.MigrationRegistry;
 import dev.nixoly.nixlib.config.validation.ValidationException;
 import dev.nixoly.nixlib.config.validation.Validators;
 import dev.nixoly.nixlib.config.yaml.Nodes;
+import dev.nixoly.nixlib.config.yaml.PlainScalar;
 import dev.nixoly.nixlib.config.yaml.YamlFiles;
 import dev.nixoly.nixlib.config.yaml.YamlReader;
 import dev.nixoly.nixlib.config.yaml.YamlWriter;
@@ -34,6 +35,7 @@ public abstract class Config {
     private final MigrationRegistry migrations = new MigrationRegistry();
 
     private Path file;
+    private volatile boolean everRead;
     private final List<String> warnings = new ArrayList<>();
     private volatile long settled;
     private final Object writing = new Object();
@@ -67,10 +69,11 @@ public abstract class Config {
     }
 
     public final void load(Path file) {
+        bind(file);
         Loaded loaded = read(file);
         Snapshot applied = apply(file, loaded);
         if (differs(loaded.text(), applied.text())) {
-            write(applied);
+            write(applied, loaded.text());
         }
     }
 
@@ -79,6 +82,7 @@ public abstract class Config {
     }
 
     final CompletableFuture<Void> loadAsync(Path file, Runnable afterApply) {
+        bind(file);
         Executor io = ioExecutor();
         return CompletableFuture.supplyAsync(() -> read(file), io)
                 .thenApplyAsync(loaded -> {
@@ -103,7 +107,7 @@ public abstract class Config {
             return CompletableFuture.failedFuture(new ConfigException("no file bound; call load(path) first"));
         }
         Snapshot now = snapshot();
-        return CompletableFuture.runAsync(() -> write(now), ioExecutor());
+        return CompletableFuture.runAsync(() -> write(now, null), ioExecutor());
     }
 
     private void writeBack(WriteBack change) {
@@ -112,25 +116,21 @@ public abstract class Config {
         }
         synchronized (writing) {
             if (Objects.equals(YamlFiles.readOrNull(file), change.source())) {
-                write(change.applied());
+                write(change.applied(), change.source());
             }
         }
     }
 
     private static boolean differs(String source, String dump) {
         return source == null || !YamlFiles.sameContent(source, dump)
-                && !sameValue(YamlReader.read(source), YamlReader.read(dump));
+                && !(YamlFiles.keepsValues(source, dump) && YamlFiles.keepsValues(dump, source));
     }
 
-    private static boolean sameValue(Object left, Object right) {
-        if (left instanceof Map<?, ?> a && right instanceof Map<?, ?> b) {
-            return a.keySet().equals(b.keySet())
-                    && a.entrySet().stream().allMatch(entry -> sameValue(entry.getValue(), b.get(entry.getKey())));
+    private void bind(Path file) {
+        if (!file.equals(this.file)) {
+            this.file = file;
+            everRead = false;
         }
-        if (left instanceof Number a && right instanceof Number b) {
-            return a.doubleValue() == b.doubleValue();
-        }
-        return Objects.equals(left, right);
     }
 
     private static Loaded read(Path file) {
@@ -147,6 +147,7 @@ public abstract class Config {
 
     private Snapshot apply(Path file, Loaded loaded) {
         this.file = file;
+        everRead = true;
         if (loaded.text() == null) {
             warnings.clear();
             onLoad();
@@ -188,14 +189,16 @@ public abstract class Config {
 
     private static Map<String, Object> parse(String source, Reader reader) {
         try {
-            return YamlReader.read(reader);
+            return YamlReader.readAsWritten(reader, false);
         } catch (YAMLException | IllegalStateException e) {
             throw new ConfigException("invalid yaml in " + source + ": " + e.getMessage(), e);
         }
     }
 
-    private void applyData(Map<String, Object> data) {
+    private void applyData(Map<String, Object> written) {
         warnings.clear();
+        Map<String, Object> data = new LinkedHashMap<>();
+        written.forEach((key, value) -> data.put(key, PlainScalar.resolve(value, null)));
         int fileVersion = readVersion(data);
         if (fileVersion < declaredVersion) {
             migrations.apply(fileVersion, declaredVersion, data);
@@ -210,14 +213,15 @@ public abstract class Config {
                 warnings.add("missing key: " + field.path + " (using default)");
                 continue;
             }
-            applyField(field, raw);
+            Object asWritten = Nodes.get(written, field.path);
+            applyField(field, raw, field.holdsText() && raw.equals(PlainScalar.resolve(asWritten, null)) ? asWritten : raw);
         }
         onLoad();
     }
 
-    private void applyField(ConfigField field, Object raw) {
+    private void applyField(ConfigField field, Object raw, Object source) {
         Class<?> type = field.field.getType();
-        var coerced = TypeCoercion.coerce(raw, field.field.getGenericType());
+        var coerced = TypeCoercion.coerce(source, field.field.getGenericType());
         if (coerced.isEmpty()) {
             warnings.add("type mismatch at " + field.path + ": expected " + type.getSimpleName()
                     + " but got " + raw.getClass().getSimpleName() + " (using default)");
@@ -244,10 +248,13 @@ public abstract class Config {
 
     public final void save() {
         if (file == null) throw new ConfigException("no file bound; call load(path) first");
-        write(snapshot());
+        write(snapshot(), null);
     }
 
-    private void write(Snapshot snapshot) {
+    private void write(Snapshot snapshot, String source) {
+        if (!everRead) {
+            throw new ConfigException(file + " was never read; fix the file and reload before saving");
+        }
         synchronized (writing) {
             if (snapshot.number() < newestWritten) {
                 return;
@@ -255,8 +262,12 @@ public abstract class Config {
             long before = settled;
             settled = YamlFiles.checksum(snapshot.text());
             try {
-                YamlFiles.writeAtomically(file, snapshot.text());
+                String replaced = source == null ? YamlFiles.changedSince(file, before) : source;
+                Path copy = YamlFiles.rewrite(file, replaced, snapshot.text());
                 newestWritten = snapshot.number();
+                if (copy != null) {
+                    NixLib.logger().warning(file + " was rewritten, " + copy.getFileName() + " keeps it as it was.");
+                }
             } catch (IOException e) {
                 settled = before;
                 throw new ConfigException("failed to save " + file + " (" + e + ")", e);

@@ -64,8 +64,7 @@ public final class ConfigFile {
         try {
             config.view = config.read();
         } catch (ConfigException broken) {
-            String copy = options.hasSecrets() ? "" : "; a copy was saved as " + config.copyAside("broken").getFileName();
-            NixLib.logger().warning(broken.getMessage() + ". The defaults are used until it is fixed" + copy + ".");
+            NixLib.logger().warning(broken.getMessage() + ". The defaults are used until it is fixed" + config.copyBroken() + ".");
             config.view = new ConfigView(TemplateSync.synchronize(template, null, options).mergedData());
         }
         return config;
@@ -108,7 +107,16 @@ public final class ConfigFile {
 
     public synchronized void save() {
         SyncResult result = TemplateSync.synchronize(template, YamlWriter.write(copy(view.data()), Map.of()), options);
-        write(result.mergedYaml());
+        String edited;
+        try {
+            edited = YamlFiles.changedSince(file, settled);
+        } catch (IOException e) {
+            throw new ConfigException("could not read " + file, e);
+        }
+        if (edited != null && options.hasSecrets() && !YamlFiles.keepsValues(edited, result.mergedYaml())) {
+            throw new ConfigException(file + " was edited since it was loaded, reload it before saving");
+        }
+        write(edited, result.mergedYaml());
         view = new ConfigView(result.mergedData());
     }
 
@@ -134,24 +142,32 @@ public final class ConfigFile {
             throw new ConfigException(file + ": " + e.getMessage(), e);
         }
         if (result.changed()) {
-            if (current != null && result.isUserBehind()) {
-                backUp(current, result.userVersion().toString());
+            try {
+                if (current != null && result.isUserBehind()) {
+                    backUp(current, result.userVersion().toString());
+                    current = null;
+                }
+                write(current, result.mergedYaml());
+            } catch (ConfigException e) {
+                NixLib.logger().warning(e.getMessage() + ". Its values are used all the same.");
             }
-            write(result.mergedYaml());
-        } else if (current != null) {
+        } else if (current != null && (!options.hasSecrets() || YamlFiles.keepsValues(current, result.mergedYaml()))) {
             settled = YamlFiles.checksum(current);
         }
         return new ConfigView(result.mergedData());
     }
 
-    private void write(String yaml) {
+    private void write(String replaced, String yaml) {
         long before = settled;
         settled = YamlFiles.checksum(yaml);
         try {
-            YamlFiles.writeAtomically(file, yaml);
+            Path copy = YamlFiles.rewrite(file, options.hasSecrets() ? null : replaced, yaml);
+            if (copy != null) {
+                NixLib.logger().warning(file + " was rewritten, " + copy.getFileName() + " keeps it as it was.");
+            }
         } catch (IOException e) {
             settled = before;
-            throw new ConfigException("could not write " + file, e);
+            throw new ConfigException("could not write " + file + " (" + e + ")", e);
         }
     }
 
@@ -161,20 +177,22 @@ public final class ConfigFile {
             return;
         }
         try {
-            YamlFiles.writeAtomically(backup(tag), TemplateSync.hideSecrets(current, options));
+            YamlFiles.writeAtomically(YamlFiles.backup(file, tag), TemplateSync.hideSecrets(current, options));
         } catch (IOException e) {
             throw new ConfigException("could not back up " + file, e);
         }
     }
 
-    private Path backup(String tag) {
-        String name = file.getFileName().toString();
-        int dot = name.lastIndexOf('.');
-        return file.resolveSibling((dot < 0 ? name : name.substring(0, dot)) + "." + tag + ".bak");
+    private String copyBroken() {
+        try {
+            return options.hasSecrets() ? "" : "; a copy was saved as " + copyAside("broken").getFileName();
+        } catch (ConfigException e) {
+            return "";
+        }
     }
 
     private Path copyAside(String tag) {
-        Path target = backup(tag);
+        Path target = YamlFiles.backup(file, tag);
         try {
             Files.copy(file, target, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {

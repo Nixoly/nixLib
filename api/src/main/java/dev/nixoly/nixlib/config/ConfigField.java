@@ -4,6 +4,8 @@ import dev.nixoly.nixlib.config.annotations.Comment;
 import dev.nixoly.nixlib.config.annotations.Path;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -37,6 +39,15 @@ final class ConfigField {
             c = c.getSuperclass();
         }
         return out;
+    }
+
+    boolean holdsText() {
+        Type type = field.getGenericType();
+        while (type instanceof ParameterizedType parameterized) {
+            Type[] arguments = parameterized.getActualTypeArguments();
+            type = arguments[arguments.length - 1];
+        }
+        return type == String.class || type instanceof Class<?> raw && raw.isEnum();
     }
 
     Object read(Object holder) {

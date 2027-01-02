@@ -13,15 +13,14 @@ public final class Validators {
         Range range = field.getAnnotation(Range.class);
         if (range != null && value instanceof Number n) {
             double d = n.doubleValue();
-            if (d < range.min() || d > range.max()) {
-                throw new ValidationException("value " + d + " out of range [" + range.min() + ", " + range.max() + "]");
+            if (!(d >= range.min() && d <= range.max())) {
+                throw new ValidationException("value out of range [" + range.min() + ", " + range.max() + "]");
             }
         }
         Regex regex = field.getAnnotation(Regex.class);
         if (regex != null && value != null) {
-            String s = value.toString();
-            if (!Pattern.matches(regex.value(), s)) {
-                throw new ValidationException("value '" + s + "' does not match pattern " + regex.value());
+            if (!Pattern.matches(regex.value(), value.toString())) {
+                throw new ValidationException("value does not match pattern " + regex.value());
             }
         }
         NotEmpty notEmpty = field.getAnnotation(NotEmpty.class);
@@ -39,7 +38,7 @@ public final class Validators {
                 }
             }
             if (!ok) {
-                throw new ValidationException("value '" + s + "' not in allowed set " + String.join(",", oneOf.value()));
+                throw new ValidationException("value not in allowed set " + String.join(",", oneOf.value()));
             }
         }
     }

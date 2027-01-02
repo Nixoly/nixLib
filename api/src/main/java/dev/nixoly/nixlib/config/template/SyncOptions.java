@@ -88,7 +88,7 @@ public final class SyncOptions {
     }
 
     /**
-     * Values that never leave the file itself: backups hide them and yaml errors only name the line.
+     * Values that never leave the file itself: backups hide them, and a file that would lose a value is left as it is.
      * {@code "password"} covers that key in every section, {@code "database.password"} only the one.
      */
     public SyncOptions secret(String... keys) {

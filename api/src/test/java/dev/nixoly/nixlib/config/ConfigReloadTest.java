@@ -108,4 +108,72 @@ class ConfigReloadTest {
         assertThat(s.reloadAsync()).failsWithin(java.time.Duration.ofSeconds(2));
         assertThat(s.value).isEqualTo("alpha");
     }
+
+    @Test
+    void reloadReadsAFileThatWasBrokenAtTheFirstLoad(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("late.yml");
+        Files.writeString(file, "value: [unclosed\n");
+        Sample sync = new Sample();
+        Sample async = new Sample();
+        assertThatThrownBy(() -> sync.load(file)).isInstanceOf(ConfigException.class);
+        assertThat(async.loadAsync(file)).failsWithin(java.time.Duration.ofSeconds(2));
+
+        assertThatThrownBy(sync::save).isInstanceOf(ConfigException.class).hasMessageContaining("never read");
+        assertThat(async.saveAsync()).failsWithin(java.time.Duration.ofSeconds(2));
+        assertThat(file).hasContent("value: [unclosed\n");
+
+        Files.writeString(file, "config-version: 1\nvalue: fixed\ncounter: 3\n");
+        sync.reload();
+        async.reloadAsync().get(2, java.util.concurrent.TimeUnit.SECONDS);
+        sync.save();
+
+        assertThat(sync.value).isEqualTo("fixed");
+        assertThat(async.value).isEqualTo("fixed");
+    }
+
+    @Test
+    void unusableAndUnknownValuesStayInACopy(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("c.yml");
+        for (String own : new String[]{"config-version: 1\nvalue: x\ncounter: many\n", "config-version: 1\nvalu: x\ncounter: 3\n",
+                "# ours\nconfig-version: 1\nvalue: x\n"}) {
+            Files.writeString(file, own);
+            new Sample().load(file);
+            assertThat(dir.resolve("c.old.bak")).hasContent(own);
+
+            Files.writeString(file, own + "\n");
+            new Sample().loadAsync(file).get(2, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(Files.readString(dir.resolve("c.old.bak"))).isEqualTo(own + "\n");
+        }
+    }
+
+    @Test
+    void completeFilesAreNotRewrittenForTheirNotation(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("c.yml");
+        String own = "# ours\nconfig-version: 1\nvalue: 1.20\ncounter: 0x10\n";
+        Files.writeString(file, own);
+
+        Sample s = new Sample();
+        s.load(file);
+
+        assertThat(s.value).isEqualTo("1.20");
+        assertThat(s.counter).isEqualTo(16);
+        assertThat(Files.readString(file)).isEqualTo(own);
+    }
+
+    @Test
+    void savingKeepsWhatWasEditedMeanwhile(@TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = dir.resolve("c.yml");
+        Sample s = new Sample();
+        s.load(file);
+        s.counter = 1;
+        s.save();
+        assertThat(dir.toFile().list()).containsExactly("c.yml");
+
+        Files.writeString(file, "config-version: 1\nvalue: edited\ncounter: 1\n");
+        s.counter = 2;
+        s.save();
+
+        assertThat(Files.readString(file)).contains("counter: 2");
+        assertThat(dir.resolve("c.old.bak")).hasContent("config-version: 1\nvalue: edited\ncounter: 1\n");
+    }
 }
