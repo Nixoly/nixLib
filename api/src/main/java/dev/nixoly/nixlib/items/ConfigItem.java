@@ -109,7 +109,7 @@ public final class ConfigItem {
 
         Integer damage = asInt(section.get("damage"));
         if (damage != null && meta instanceof Damageable damageable) {
-            damageable.setDamage(damage);
+            damageable.setDamage(Math.max(0, damage));
         }
 
         String itemModel = asString(section.get("item-model"));
@@ -239,11 +239,8 @@ public final class ConfigItem {
             return;
         }
         for (String entry : effects) {
-            String[] parts = entry.split(":");
-            PotionEffectType type = PotionEffectType.getByName(parts[0].trim().toUpperCase(Locale.ROOT));
-            if (type == null) {
-                type = keyedEffect(parts[0].trim().toLowerCase(Locale.ROOT));
-            }
+            String[] parts = entry.split(":", -1);
+            PotionEffectType type = resolveEffect(parts[0].trim());
             if (type == null) {
                 Warnings.once("config-item:effect:" + parts[0], "Unknown potion effect '" + parts[0] + "' in item config.");
                 continue;
@@ -251,8 +248,17 @@ public final class ConfigItem {
             Integer level = parts.length > 1 ? asInt(parts[1]) : null;
             Integer seconds = parts.length > 2 ? asInt(parts[2]) : null;
             int amplifier = Math.max(0, (level == null ? 1 : level) - 1);
-            int ticks = seconds == null ? 600 : Math.max(1, seconds) * 20;
+            int ticks = seconds == null ? 600 : (int) Math.min(Integer.MAX_VALUE, Math.max(1, seconds) * 20L);
             potion.addCustomEffect(new PotionEffect(type, ticks, amplifier), true);
+        }
+    }
+
+    private static PotionEffectType resolveEffect(String name) {
+        try {
+            PotionEffectType byName = PotionEffectType.getByName(name.toUpperCase(Locale.ROOT));
+            return byName == null ? keyedEffect(name.toLowerCase(Locale.ROOT)) : byName;
+        } catch (RuntimeException invalidName) {
+            return null;
         }
     }
 
@@ -285,23 +291,12 @@ public final class ConfigItem {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private static void applyCustomModelData(ItemMeta meta, Object raw) {
-        if (raw == null) {
-            return;
+        Object first = raw instanceof Map<?, ?> map ? map.get("floats") : raw;
+        if (first instanceof List<?> floats) {
+            first = floats.isEmpty() ? null : floats.get(0);
         }
-        if (raw instanceof Map<?, ?> map) {
-            Object floats = ((Map<String, Object>) map).get("floats");
-            List<String> floatList = asStringList(floats);
-            if (floatList != null && !floatList.isEmpty()) {
-                Integer first = asInt(floatList.get(0));
-                if (first != null) {
-                    meta.setCustomModelData(first);
-                }
-            }
-            return;
-        }
-        Integer value = asInt(raw);
+        Integer value = asInt(first);
         if (value != null) {
             meta.setCustomModelData(value);
         }
@@ -310,6 +305,9 @@ public final class ConfigItem {
     private static void applyColor(ItemMeta meta, String raw) {
         Color color = parseColor(raw);
         if (color == null) {
+            if (raw != null && !raw.isBlank()) {
+                Warnings.once("config-item:color:" + raw, "Unknown color '" + raw + "' in item config, use #RRGGBB or R,G,B.");
+            }
             return;
         }
         if (meta instanceof LeatherArmorMeta leather) {
@@ -327,7 +325,7 @@ public final class ConfigItem {
         if (value.startsWith("#") && value.length() == 7) {
             try {
                 return Color.fromRGB(Integer.parseInt(value.substring(1), 16));
-            } catch (NumberFormatException ignored) {
+            } catch (IllegalArgumentException ignored) {
                 return null;
             }
         }

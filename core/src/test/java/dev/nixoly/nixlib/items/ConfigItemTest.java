@@ -2,10 +2,12 @@ package dev.nixoly.nixlib.items;
 
 import be.seeseemelk.mockbukkit.MockBukkit;
 import dev.nixoly.nixlib.NixLib;
+import dev.nixoly.nixlib.utils.Warnings;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.PotionMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffectType;
@@ -92,6 +94,39 @@ class ConfigItemTest {
         ItemStack item = ConfigItem.build(Map.of("material", "NOT_A_THING"));
 
         assertThat(item.getType()).isEqualTo(Material.STONE);
+    }
+
+    @Test
+    void oneWrongValueKeepsTheRestOfTheItem() {
+        ItemStack helmet = ConfigItem.build(Map.of("material", "LEATHER_HELMET", "name", "Hat", "color", "#-12345", "damage", -5));
+        ItemStack potion = ConfigItem.build(Map.of("material", "POTION", "name", "Brew",
+                "potion-effects", List.of("fire resistance:1:30", ":", "speed:1:30")));
+
+        assertThat(plain(helmet.getItemMeta().displayName())).isEqualTo("Hat");
+        assertThat(((Damageable) helmet.getItemMeta()).getDamage()).isZero();
+        assertThat(plain(potion.getItemMeta().displayName())).isEqualTo("Brew");
+        assertThat(((PotionMeta) potion.getItemMeta()).getCustomEffects()).hasSize(1);
+    }
+
+    @Test
+    void longEffectsDoNotOverflow() {
+        ItemStack item = ConfigItem.build(Map.of("material", "POTION", "potion-effects", List.of("speed:1:999999999")));
+
+        assertThat(((PotionMeta) item.getItemMeta()).getCustomEffects().get(0).getDuration()).isEqualTo(Integer.MAX_VALUE);
+    }
+
+    @Test
+    void modelDataCanBeAFloatList() {
+        ItemStack item = ConfigItem.build(Map.of("material", "PAPER", "custom-model-data", Map.of("floats", List.of(1001.0))));
+
+        assertThat(item.getItemMeta().getCustomModelData()).isEqualTo(1001);
+    }
+
+    @Test
+    void unreadableColorIsReported() {
+        ConfigItem.build(Map.of("material", "LEATHER_BOOTS", "color", "dark red"));
+
+        assertThat(Warnings.once("config-item:color:dark red", "")).isFalse();
     }
 
     @Test

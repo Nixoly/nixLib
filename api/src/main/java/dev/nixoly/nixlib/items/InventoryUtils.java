@@ -31,10 +31,15 @@ public final class InventoryUtils {
             if (isEmpty(item)) {
                 continue;
             }
-            Map<Integer, ItemStack> left = inventory.addItem(item);
+            Map<Integer, ItemStack> left = inventory.addItem(item.clone());
             for (ItemStack rest : left.values()) {
-                world.dropItem(dropAt, rest);
-                dropped++;
+                int max = rest.getMaxStackSize();
+                for (int amount = rest.getAmount(); amount > 0; amount -= max) {
+                    ItemStack part = rest.clone();
+                    part.setAmount(Math.min(amount, max));
+                    world.dropItem(dropAt, part);
+                    dropped++;
+                }
             }
         }
         return dropped;

@@ -30,6 +30,7 @@ public final class ItemMatcher implements Predicate<ItemStack> {
     private final List<NamespacedKey> pdcKeys;
     private final Map<Enchantment, Integer> enchants;
     private final boolean needsMeta;
+    private final boolean unreadable;
 
     private ItemMatcher(Builder builder) {
         this.materials = builder.materials.isEmpty() ? null : EnumSet.copyOf(builder.materials);
@@ -42,6 +43,7 @@ public final class ItemMatcher implements Predicate<ItemStack> {
         this.enchants = Map.copyOf(builder.enchants);
         this.needsMeta = nameEquals != null || nameContains != null || loreContains != null
                 || customModelData != null || !pdcKeys.isEmpty() || !enchants.isEmpty();
+        this.unreadable = builder.unreadable || materials == null && builder.materialsGiven;
     }
 
     public static Builder builder() {
@@ -50,7 +52,7 @@ public final class ItemMatcher implements Predicate<ItemStack> {
 
     @Override
     public boolean test(ItemStack item) {
-        if (item == null || item.getType().isAir()) {
+        if (unreadable || item == null || item.getType().isAir()) {
             return false;
         }
         if (materials != null && !materials.contains(item.getType())) {
@@ -180,6 +182,8 @@ public final class ItemMatcher implements Predicate<ItemStack> {
         private String loreContains;
         private Integer customModelData;
         private String customItem;
+        private boolean materialsGiven;
+        private boolean unreadable;
 
         private Builder() {
         }
@@ -192,6 +196,7 @@ public final class ItemMatcher implements Predicate<ItemStack> {
         }
 
         public Builder materialPattern(String pattern) {
+            materialsGiven = true;
             String upper = pattern.trim().toUpperCase(Locale.ROOT);
             if (upper.indexOf('*') < 0) {
                 Material exact = Material.matchMaterial(upper);
@@ -254,7 +259,6 @@ public final class ItemMatcher implements Predicate<ItemStack> {
             return this;
         }
 
-        @SuppressWarnings("deprecation")
         public Builder config(Map<?, ?> section) {
             Object material = first(section, "material", "materials", "type");
             if (material instanceof List<?> list) {
@@ -276,7 +280,10 @@ public final class ItemMatcher implements Predicate<ItemStack> {
             }
             Object model = first(section, "custom-model-data", "model-data");
             if (model != null) {
-                customModelData(Integer.parseInt(String.valueOf(model).trim()));
+                customModelData = number(model);
+                if (customModelData == null) {
+                    reject("item-matcher-model:" + model, "'" + model + "' is not a model data number in item matcher.");
+                }
             }
             Object custom = section.get("custom-item");
             if (custom != null) {
@@ -288,18 +295,11 @@ public final class ItemMatcher implements Predicate<ItemStack> {
             } else if (pdc != null) {
                 addPdc(String.valueOf(pdc));
             }
-            Object enchantList = section.get("enchants");
-            if (enchantList instanceof List<?> list) {
-                for (Object entry : list) {
-                    String[] parts = String.valueOf(entry).split(":");
-                    String keyName = parts[0].trim().toLowerCase(Locale.ROOT);
-                    Enchantment enchantment = Enchantment.getByKey(NamespacedKey.minecraft(keyName));
-                    if (enchantment == null) {
-                        Warnings.once("item-matcher-enchant:" + keyName, "Unknown enchantment '" + keyName + "' in item matcher.");
-                        continue;
-                    }
-                    enchant(enchantment, parts.length > 1 ? Integer.parseInt(parts[1].trim()) : 1);
-                }
+            Object enchant = first(section, "enchants", "enchant");
+            if (enchant instanceof List<?> list) {
+                list.forEach(entry -> addEnchant(String.valueOf(entry)));
+            } else if (enchant != null) {
+                addEnchant(String.valueOf(enchant));
             }
             return this;
         }
@@ -311,10 +311,35 @@ public final class ItemMatcher implements Predicate<ItemStack> {
         private void addPdc(String raw) {
             NamespacedKey key = NamespacedKey.fromString(raw.trim().toLowerCase(Locale.ROOT));
             if (key == null) {
-                Warnings.once("item-matcher-pdc:" + raw, "Invalid pdc key '" + raw + "' in item matcher.");
+                reject("item-matcher-pdc:" + raw, "Invalid pdc key '" + raw + "' in item matcher.");
                 return;
             }
             pdcKey(key);
+        }
+
+        @SuppressWarnings("deprecation")
+        private void addEnchant(String raw) {
+            String[] parts = raw.split(":", 2);
+            Enchantment enchantment = Enchantment.getByKey(NamespacedKey.fromString(parts[0].trim().toLowerCase(Locale.ROOT)));
+            Integer level = parts.length > 1 ? number(parts[1]) : Integer.valueOf(1);
+            if (enchantment == null || level == null) {
+                reject("item-matcher-enchant:" + raw, "Unknown enchantment '" + raw + "' in item matcher.");
+                return;
+            }
+            enchant(enchantment, level);
+        }
+
+        private void reject(String key, String message) {
+            unreadable = true;
+            Warnings.once(key, message);
+        }
+
+        private static Integer number(Object raw) {
+            try {
+                return Integer.valueOf(String.valueOf(raw).trim());
+            } catch (NumberFormatException e) {
+                return null;
+            }
         }
 
         private static Object first(Map<?, ?> section, String... keys) {

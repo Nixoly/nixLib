@@ -1,5 +1,7 @@
 package dev.nixoly.nixlib.items;
 
+import dev.nixoly.nixlib.NixLib;
+import dev.nixoly.nixlib.data.PdcKey;
 import dev.nixoly.nixlib.utils.ColorUtils;
 import dev.nixoly.nixlib.utils.Cooldown;
 import dev.nixoly.nixlib.utils.TimeUtils;
@@ -34,6 +36,7 @@ public final class CustomItem {
     private final boolean undroppable;
     private final int maxCharges;
     private final String chargesLore;
+    private final Pattern chargesLine;
     private final Consumer<ItemContext> onDepleted;
     private final boolean cooldownOverlay;
     private final boolean keepOnDeath;
@@ -53,6 +56,8 @@ public final class CustomItem {
         this.undroppable = builder.undroppable;
         this.maxCharges = builder.maxCharges;
         this.chargesLore = builder.chargesLore;
+        this.chargesLine = chargesLore == null ? null : Pattern.compile(Pattern.quote(ColorUtils.stripColor(chargesLore))
+                .replace("{charges}", "\\E\\d+\\Q").replace("{max}", "\\E\\d+\\Q"));
         this.onDepleted = builder.onDepleted;
         this.cooldownOverlay = builder.cooldownOverlay;
         this.keepOnDeath = builder.keepOnDeath;
@@ -130,12 +135,22 @@ public final class CustomItem {
         ItemMeta meta = stack.getItemMeta();
         boolean existing = CustomItems.chargesKey().has(meta);
         CustomItems.chargesKey().set(meta, value);
+        PdcKey<UUID> use = PdcKey.uuid(NixLib.get().plugin(), "item-use");
+        if (value < maxCharges) {
+            use.set(meta, UUID.randomUUID());
+        } else {
+            use.remove(meta);
+        }
         if (chargesLore != null) {
             List<Component> lore = meta.lore() == null ? new ArrayList<>() : new ArrayList<>(meta.lore());
             Component line = ColorUtils.translate(chargesLore.replace("{charges}", Integer.toString(value))
                     .replace("{max}", Integer.toString(maxCharges)));
-            if (existing && !lore.isEmpty()) {
-                lore.set(lore.size() - 1, line);
+            int at = existing ? lore.size() - 1 : -1;
+            while (at >= 0 && !chargesLine.matcher(ColorUtils.stripColor(lore.get(at))).matches()) {
+                at--;
+            }
+            if (at >= 0) {
+                lore.set(at, line);
             } else {
                 lore.add(line);
             }
@@ -207,9 +222,8 @@ public final class CustomItem {
             stack.setAmount(stack.getAmount() - 1);
             setCharges(stack, maxCharges);
         } else {
-            stack = null;
+            player.getInventory().setItem(ctx.hand(), null);
         }
-        player.getInventory().setItem(ctx.hand(), stack);
         if (left <= 0 && onDepleted != null) {
             onDepleted.accept(ctx);
         }

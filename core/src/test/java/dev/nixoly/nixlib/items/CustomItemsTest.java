@@ -152,6 +152,23 @@ class CustomItemsTest {
         assertThat(broken).containsExactly(block);
     }
 
+    @SuppressWarnings({"deprecation", "removal"})
+    @Test
+    void thornsIsNotAnAttackWithTheItem() {
+        List<Entity> hit = new ArrayList<>();
+        CustomItem sword = CustomItems.register(CustomItem.builder("sword")
+                .item(() -> new ItemStack(Material.DIAMOND_SWORD))
+                .onAttack(ctx -> hit.add(ctx.target()))
+                .build());
+        player.getInventory().setItemInMainHand(sword.create());
+        Entity zombie = player.getWorld().spawnEntity(player.getLocation(), EntityType.ZOMBIE);
+
+        server.getPluginManager().callEvent(
+                new EntityDamageByEntityEvent(player, zombie, EntityDamageEvent.DamageCause.THORNS, 2.0));
+
+        assertThat(hit).isEmpty();
+    }
+
     @Test
     void giveAndDuplicateIds() {
         CustomItems.register(CustomItem.builder("coin").item(() -> new ItemStack(Material.GOLD_NUGGET)).build());

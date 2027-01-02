@@ -5,6 +5,7 @@ import be.seeseemelk.mockbukkit.ServerMock;
 import be.seeseemelk.mockbukkit.entity.PlayerMock;
 import dev.nixoly.nixlib.NixLib;
 import dev.nixoly.nixlib.utils.ColorUtils;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -14,6 +15,7 @@ import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -88,6 +90,67 @@ class CustomItemChargesTest {
     }
 
     @Test
+    void usedItemsDoNotStackToWinChargesBack() {
+        CustomItem wand = wand(2, null);
+        player.getInventory().setItemInMainHand(wand.create());
+        click();
+        ItemStack first = player.getInventory().getItemInMainHand();
+        player.getInventory().setItemInMainHand(wand.create());
+        click();
+        ItemStack second = player.getInventory().getItemInMainHand();
+
+        assertThat(wand.charges(first)).isEqualTo(1);
+        assertThat(wand.charges(second)).isEqualTo(1);
+        assertThat(first.isSimilar(second)).isFalse();
+
+        wand.setCharges(first, 2);
+        assertThat(first.isSimilar(wand.create())).isTrue();
+    }
+
+    @Test
+    void chargesLineIsFoundAmongOtherLore() {
+        CustomItem wand = wand(3, "&7Charges: &f{charges}/{max}");
+        ItemStack stack = wand.create();
+        ItemMeta meta = stack.getItemMeta();
+        List<Component> lore = new ArrayList<>(meta.lore());
+        lore.add(Component.text("Soulbound"));
+        meta.lore(lore);
+        stack.setItemMeta(meta);
+        player.getInventory().setItemInMainHand(stack);
+
+        click();
+
+        assertThat(lore(player.getInventory().getItemInMainHand())).containsExactly("Charges: 2/3", "Soulbound");
+    }
+
+    @Test
+    void reloredItemsKeepTheirOwnLines() {
+        CustomItem wand = wand(3, "&7Charges: &f{charges}/{max}");
+        ItemStack stack = wand.create();
+        ItemMeta meta = stack.getItemMeta();
+        meta.lore(List.of(Component.text("Forged by Steve")));
+        stack.setItemMeta(meta);
+        player.getInventory().setItemInMainHand(stack);
+
+        click();
+        click();
+
+        assertThat(lore(player.getInventory().getItemInMainHand())).containsExactly("Forged by Steve", "Charges: 1/3");
+    }
+
+    @Test
+    void spendingAChargeKeepsTheStackInHand() {
+        CustomItem wand = wand(3, null);
+        player.getInventory().setItemInMainHand(wand.create(2));
+        ItemStack held = player.getInventory().getItemInMainHand();
+
+        click();
+
+        assertThat(player.getInventory().getItemInMainHand()).isSameAs(held);
+        assertThat(wand.charges(held)).isEqualTo(2);
+    }
+
+    @Test
     void cooldownOverlayUsesVanillaCooldown() {
         CustomItem pearl = CustomItems.register(CustomItem.builder("pearl")
                 .item(() -> new ItemStack(Material.ENDER_PEARL))
@@ -139,6 +202,14 @@ class CustomItemChargesTest {
         public void setCooldown(Material material, int ticks) {
             cooldowns.add(material + "=" + ticks);
         }
+    }
+
+    private static CustomItem wand(int charges, String lore) {
+        return CustomItems.register(CustomItem.builder("wand")
+                .item(() -> new ItemStack(Material.BLAZE_ROD))
+                .onRightClick(ctx -> { })
+                .charges(charges, lore, null)
+                .build());
     }
 
     private void click() {

@@ -47,6 +47,41 @@ class ItemMatcherTest {
     }
 
     @Test
+    void unreadableRulesMatchNothing() {
+        ItemStack diamond = new ItemStack(Material.DIAMOND);
+        List<Map<String, Object>> rules = List.of(
+                Map.of("material", "DIAMNOD"),
+                Map.of("materials", List.of("*_SWROD")),
+                Map.of("material", "DIAMOND", "enchants", List.of("sharpnes:3")),
+                Map.of("material", "DIAMOND", "enchants", List.of("fire aspect")),
+                Map.of("material", "DIAMOND", "enchants", List.of("sharpness:three")),
+                Map.of("material", "DIAMOND", "pdc", "not a key"),
+                Map.of("material", "DIAMOND", "model-data", "gem"));
+
+        for (Map<String, Object> rule : rules) {
+            assertThat(ItemMatcher.builder().config(rule).build().test(diamond)).as("%s", rule).isFalse();
+        }
+    }
+
+    @Test
+    void oneWrongMaterialKeepsTheOthers() {
+        ItemMatcher gems = ItemMatcher.builder().config(Map.of("materials", List.of("DIAMOND", "EMERLAD"))).build();
+
+        assertThat(gems.test(new ItemStack(Material.DIAMOND))).isTrue();
+        assertThat(gems.test(new ItemStack(Material.DIRT))).isFalse();
+    }
+
+    @Test
+    void enchantmentRuleCanBeASingleValue() {
+        ItemMatcher sharp = ItemMatcher.builder().config(Map.of("enchant", "sharpness:3")).build();
+        Enchantment sharpness = Enchantment.getByKey(NamespacedKey.minecraft("sharpness"));
+
+        assertThat(sharp.test(ItemBuilder.of(Material.IRON_SWORD).unsafeEnchant(sharpness, 3).build())).isTrue();
+        assertThat(sharp.test(ItemBuilder.of(Material.IRON_SWORD).unsafeEnchant(sharpness, 2).build())).isFalse();
+        assertThat(sharp.test(new ItemStack(Material.DIRT))).isFalse();
+    }
+
+    @Test
     void takeRemovesAcrossStacksOnlyWhenEnoughExist() {
         PlayerMock player = server.addPlayer();
         player.getInventory().addItem(new ItemStack(Material.GOLD_INGOT, 64), new ItemStack(Material.GOLD_INGOT, 10),
